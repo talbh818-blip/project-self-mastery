@@ -47,7 +47,6 @@ import {
 import { JournalCard, kindTint, YearlyHero } from '../features/journal/JournalCard';
 import { JournalScrubber } from '../features/journal/JournalScrubber';
 import { JournalReader } from '../features/journal/JournalReader';
-import { JumpToDateSheet } from '../features/journal/JumpToDateSheet';
 import { DocsGlyph, GoogleDocsSheet } from '../features/journal/GoogleDocsSheet';
 import { JournalFilterMenu, type JournalFilter } from '../features/journal/JournalFilterMenu';
 import { AddWritingSheet, type WritingChange } from '../features/journal/AddWritingSheet';
@@ -105,7 +104,11 @@ export function Journal() {
   const [filter, setFilter] = useState<JournalFilter>('all');
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
-  const [jumpOpen, setJumpOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  // Opening the search → the field gets the focus once it starts sliding open.
+  useEffect(() => {
+    if (searchOpen) window.setTimeout(() => searchRef.current?.focus(), 60);
+  }, [searchOpen]);
   const [docsOpen, setDocsOpen] = useState(false);
   const [readerIndex, setReaderIndex] = useState<number | null>(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -376,38 +379,6 @@ export function Journal() {
     return () => ro.disconnect();
   }, []);
 
-  const scrollToId = useCallback(
-    (id: string) => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      const sc = pageScroller();
-      const scTop = sc === document.body ? sc.getBoundingClientRect().top : 0;
-      const top = el.getBoundingClientRect().top - scTop + sc.scrollTop - barH + 1;
-      sc.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-    },
-    [barH],
-  );
-
-  const showEverything = (then: () => void) => {
-    if (filter !== 'all' || q) {
-      setFilter('all');
-      setQuery('');
-      setSearchOpen(false);
-      window.setTimeout(then, 60);
-    } else {
-      then();
-    }
-  };
-  const jumpToMonth = (key: string) => {
-    setJumpOpen(false);
-    showEverything(() => scrollToId(monthAnchorId(key)));
-  };
-  const jumpToYear = (year: number) => {
-    setJumpOpen(false);
-    showEverything(() => scrollToId(yearAnchorId(year)));
-  };
-
-  const allYears = useMemo(() => groupJournal(allItems), [allItems]);
   const firstItem = allItems[allItems.length - 1];
   const sinceLabel = firstItem
     ? firstItem.scope === 'yearly'
@@ -432,37 +403,79 @@ export function Journal() {
                 `${allItems.length} רשומות${sinceLabel ? ` · מאז ${sinceLabel}` : ''}`}
             </p>
           </div>
-          <IconBtn
-            label="חיפוש"
-            active={searchOpen}
-            onClick={() => {
-              setSearchOpen((o) => !o);
-              if (searchOpen) setQuery('');
-            }}
+          {/* Search opens IN this row: the icon grows into a pill with the
+              field sliding open beside it (smooth width animation). */}
+          <div
+            className={`flex items-center shrink-0 rounded-full transition-[background-color,box-shadow] duration-300 ${
+              searchOpen ? 'bg-surface-card ring-1 ring-surface-border' : ''
+            }`}
           >
-            <Search size={ICON} />
-          </IconBtn>
-          <IconBtn label="קפוץ לתאריך" onClick={() => setJumpOpen(true)} disabled={allItems.length === 0}>
-            <CalendarSearch size={ICON} />
-          </IconBtn>
-          <IconBtn label="היסטוריה" onClick={() => setHistoryOpen(true)}>
-            <History size={ICON} />
-          </IconBtn>
-          {/* RTL: "back" points right and sits to the right of "forward". */}
-          <IconBtn
-            label={undoStack.length ? `אחורה — בטל: ${undoStack[undoStack.length - 1].label}` : 'אחורה (אין מה לבטל)'}
-            onClick={() => void step('undo')}
-            disabled={!undoStack.length || stepBusy}
-          >
-            <Undo2 size={ICON} className="-scale-x-100" />
-          </IconBtn>
-          <IconBtn
-            label={redoStack.length ? `קדימה — בצע שוב: ${redoStack[redoStack.length - 1].label}` : 'קדימה (אין מה לבצע שוב)'}
-            onClick={() => void step('redo')}
-            disabled={!redoStack.length || stepBusy}
-          >
-            <Redo2 size={ICON} className="-scale-x-100" />
-          </IconBtn>
+            <IconBtn
+              label={searchOpen ? 'סגור חיפוש' : 'חיפוש'}
+              active={searchOpen}
+              onClick={() => {
+                if (searchOpen) setQuery('');
+                setSearchOpen((o) => !o);
+              }}
+            >
+              <Search size={ICON} />
+            </IconBtn>
+            <div
+              className="relative overflow-hidden transition-[width,opacity] duration-300 ease-out"
+              style={{ width: searchOpen ? 'min(13rem, 42vw)' : 0, opacity: searchOpen ? 1 : 0 }}
+              aria-hidden={!searchOpen}
+            >
+              <input
+                ref={searchRef}
+                value={query}
+                tabIndex={searchOpen ? 0 : -1}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setQuery('');
+                    setSearchOpen(false);
+                  }
+                }}
+                placeholder="חפש ביומן…"
+                aria-label="חיפוש ביומן"
+                className="w-full h-10 bg-transparent pr-0.5 pl-8 text-[15px] text-ink-100 placeholder:text-ink-500 focus:outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery('');
+                    searchRef.current?.focus();
+                  }}
+                  aria-label="נקה חיפוש"
+                  className="absolute left-1 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-ink-300 hover:text-ink-100"
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+          </div>
+          {/* While searching on a phone these step aside to make room. */}
+          <div className={`items-center gap-0.5 sm:gap-1 ${searchOpen ? 'hidden sm:flex' : 'flex'}`}>
+            <IconBtn label="היסטוריה" onClick={() => setHistoryOpen(true)}>
+              <History size={ICON} />
+            </IconBtn>
+            {/* RTL: "back" points right and sits to the right of "forward". */}
+            <IconBtn
+              label={undoStack.length ? `אחורה — בטל: ${undoStack[undoStack.length - 1].label}` : 'אחורה (אין מה לבטל)'}
+              onClick={() => void step('undo')}
+              disabled={!undoStack.length || stepBusy}
+            >
+              <Undo2 size={ICON} className="-scale-x-100" />
+            </IconBtn>
+            <IconBtn
+              label={redoStack.length ? `קדימה — בצע שוב: ${redoStack[redoStack.length - 1].label}` : 'קדימה (אין מה לבצע שוב)'}
+              onClick={() => void step('redo')}
+              disabled={!redoStack.length || stepBusy}
+            >
+              <Redo2 size={ICON} className="-scale-x-100" />
+            </IconBtn>
+          </div>
           <button
             type="button"
             onClick={() => setDocsOpen(true)}
@@ -476,29 +489,6 @@ export function Journal() {
             )}
           </button>
         </div>
-
-        {searchOpen && (
-          <div className="mt-2.5 relative animate-modal-fade-in">
-            <Search size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-ink-300 pointer-events-none" />
-            <input
-              autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="חפש מילה, רגע, מחשבה…"
-              className="w-full h-11 rounded-2xl bg-surface-card border border-surface-border pr-10 pl-10 text-[15px] text-ink-100 placeholder:text-ink-500 focus:outline-none focus:border-forest-700/60"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                aria-label="נקה חיפוש"
-                className="absolute left-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-ink-300 hover:text-ink-100"
-              >
-                <X size={15} />
-              </button>
-            )}
-          </div>
-        )}
 
         <div className="mt-2.5 flex items-center gap-2">
           {allItems.length > 0 && (
@@ -685,13 +675,6 @@ export function Journal() {
           )}
         </div>
       )}
-      <JumpToDateSheet
-        open={jumpOpen}
-        years={allYears}
-        onPickMonth={jumpToMonth}
-        onPickYear={jumpToYear}
-        onClose={() => setJumpOpen(false)}
-      />
       <GoogleDocsSheet open={docsOpen} onClose={() => setDocsOpen(false)} />
       {uid && (
         <HistorySheet
