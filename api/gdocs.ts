@@ -579,6 +579,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           // Linked, but the first doc couldn't be written (e.g. Drive API off).
           // Keep the link and surface why — the next save / "סנכרן עכשיו"
           // retries once the cause is fixed.
+          if (!(err instanceof DriveError)) console.error('[gdocs] first sync', err);
           const msg = err instanceof DriveError ? err.message : 'יצירת המסמך נכשלה';
           await db.from('google_docs_links').update({ last_error: msg }).eq('user_id', userId);
           res.status(200).json({ ...toStatus(link), lastError: msg });
