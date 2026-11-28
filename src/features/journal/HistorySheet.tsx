@@ -60,7 +60,12 @@ export function HistorySheet({
   open: boolean;
   uid: string;
   onClose: () => void;
-  onRestored: (outcome: 'restored' | 'merged', scope: VisionScope, periodKey: string) => void;
+  onRestored: (
+    outcome: 'restored' | 'merged',
+    scope: VisionScope,
+    periodKey: string,
+    title: string,
+  ) => void;
   onOpenEntry: (scope: VisionScope, periodKey: string) => void;
 }) {
   const [items, setItems] = useState<Activity[] | null>(null);
@@ -104,7 +109,7 @@ export function HistorySheet({
       const outcome = await restoreJournalEntry(uid, a.snapshot, a.title, a.id);
       const now = new Date().toISOString();
       setItems((list) => (list ?? []).map((x) => (x.id === a.id ? { ...x, restored_at: now } : x)));
-      onRestored(outcome, a.scope, a.period_key);
+      onRestored(outcome, a.scope, a.period_key, a.title);
     } catch (err) {
       console.error('[history] restore failed', err);
       setError('השחזור נכשל — נסה שוב');

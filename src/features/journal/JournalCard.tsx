@@ -1,17 +1,27 @@
 // ============================================================================
 // Journal cards — how one entry looks in the "יומן" timeline.
 // ----------------------------------------------------------------------------
-// Google-Keep-style notes inside a Google-Photos-style timeline:
-//   • A card = an optional photo cover on top (the entry's first image), the
-//     date / title, a quiet kind label and a generous text preview that fades
-//     out — so a column of cards reads like a wall of notes.
-//   • Each kind has its own soft tint (brand colours, very low alpha), so a
-//     glance tells journaling from a weekly / monthly / yearly vision.
+// Google-Photos-style grid of equal TILES (owner's call, 28.11.2026):
+//   • Every entry — daily, weekly AND monthly — is one tile of the same size;
+//     the yearly vision is two tiles wide. The grid (Journal.tsx) sets the
+//     tile height; the text preview fills whatever room is left and is cut
+//     on a whole line (`useFitLines`).
+//   • A tile = an optional photo cover on top (the entry's first image), the
+//     date / title, a quiet kind label and the text preview.
+//   • Each kind has its own soft FLAT tint (no gradients), so a glance tells
+//     journaling from a weekly / monthly / yearly vision.
 //   • A star in the corner: filled when the entry is a favourite; on hover
 //     (desktop) an outline star appears to add it — like Keep's pin.
-// The yearly vision is a wider "hero" card pinned to the top of its year.
 // ============================================================================
-import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import {
   CalendarDays,
   CalendarRange,
@@ -43,10 +53,12 @@ export const KIND_META: Record<
   yearly: { icon: Mountain, text: 'text-violet-400', bg: 'bg-violet-400/12', label: 'חזון שנתי', rgb: '167,139,250' },
 };
 
-/** The soft per-kind tint behind a card. */
-export function kindTint(scope: VisionScope, strength = 0.09): string {
+/** The soft per-kind tint behind a card — one flat colour (no gradients:
+ *  owner's call, 28.11.2026). `strength` = how much of the kind colour is
+ *  mixed into the card surface (0–1). */
+export function kindTint(scope: VisionScope, strength = 0.05): string {
   const c = KIND_META[scope].rgb;
-  return `linear-gradient(165deg, rgba(${c},${strength}), rgba(${c},0.015) 62%), var(--color-surface-card)`;
+  return `color-mix(in srgb, rgb(${c}) ${Math.round(strength * 100)}%, var(--color-surface-card))`;
 }
 
 /** The first few written lines (keeps the writer's line breaks). */
@@ -97,7 +109,7 @@ export function KindPill({ scope }: { scope: VisionScope }) {
   const k = KIND_META[scope];
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${k.bg} ${k.text}`}
+      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-medium ${k.bg} ${k.text}`}
     >
       {k.label}
     </span>
@@ -106,33 +118,50 @@ export function KindPill({ scope }: { scope: VisionScope }) {
 
 function EntryIcon({ icon }: { icon: string | null }) {
   if (!icon) return null;
-  return <HabitIcon name={icon} size={15} className="shrink-0 text-ink-300" />;
+  return <HabitIcon name={icon} size={17} className="shrink-0 text-ink-300" />;
 }
 
-function Preview({
-  item,
-  query,
-  lines,
-}: {
-  item: JournalItem;
-  query: string;
-  lines: number;
-}) {
+/** Preview line height (px). The tile cuts its preview on whole lines. */
+const PREVIEW_LH = 24;
+
+/** How many whole lines fit in `ref`'s box — the flex-1 area left in a
+ *  fixed-height tile after the photo, title and label. */
+function useFitLines(ref: RefObject<HTMLElement | null>, lineHeight: number): number {
+  const [n, setN] = useState(4);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => setN(Math.max(1, Math.floor((el.clientHeight + 1) / lineHeight)));
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, lineHeight]);
+  return n;
+}
+
+function Preview({ item, query }: { item: JournalItem; query: string }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const lines = useFitLines(boxRef, PREVIEW_LH);
   const snippet = query ? snippetAround(item.content, query) : null;
-  const text = snippet ?? previewLines(item.content, lines);
-  if (!text) return null;
+  const text = snippet ?? previewLines(item.content, 16);
   return (
-    <p
-      className="mt-2 text-[13px] leading-relaxed text-ink-300 whitespace-pre-line"
-      style={{
-        display: '-webkit-box',
-        WebkitLineClamp: lines,
-        WebkitBoxOrient: 'vertical',
-        overflow: 'hidden',
-      }}
-    >
-      {query ? <Highlighted text={text} query={query} /> : text}
-    </p>
+    <div ref={boxRef} className="mt-2 flex-1 min-h-0 overflow-hidden">
+      {text && (
+        <p
+          className="text-[15px] text-ink-100/80 whitespace-pre-line"
+          style={{
+            lineHeight: `${PREVIEW_LH}px`,
+            display: '-webkit-box',
+            WebkitLineClamp: lines,
+            WebkitBoxOrient: 'vertical',
+            overflow: 'hidden',
+          }}
+        >
+          {query ? <Highlighted text={text} query={query} /> : text}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -175,7 +204,7 @@ function CardShell({
   onToggleFavorite,
   children,
   className = '',
-  tint = 0.09,
+  tint = 0.05,
 }: {
   item: JournalItem;
   onOpen: () => void;
@@ -196,15 +225,15 @@ function CardShell({
           onOpen();
         }
       }}
-      className={`group relative w-full text-right rounded-2xl overflow-hidden border border-surface-border/70 cursor-pointer transition-[border-color,box-shadow,transform] hover:border-forest-700/45 hover:shadow-lg hover:shadow-black/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-700/60 active:scale-[0.995] ${className}`}
+      className={`@container group relative w-full h-full flex flex-col text-right rounded-2xl overflow-hidden border border-surface-border/70 cursor-pointer transition-[border-color,box-shadow,transform] hover:border-forest-700/45 hover:shadow-lg hover:shadow-black/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-700/60 active:scale-[0.995] ${className}`}
       style={{ background: kindTint(item.scope, tint) }}
     >
       {cover && (
-        <div className="relative">
-          <VisionImageStatic path={cover} className="block w-full h-44 object-cover" />
+        <div className="relative shrink-0">
+          <VisionImageStatic path={cover} className="block w-full h-28 object-cover" />
           {item.images.length > 1 && (
-            <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/45 backdrop-blur-sm px-2 py-0.5 text-[11px] font-medium text-white">
-              <Images size={12} />
+            <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/45 backdrop-blur-sm px-2 py-0.5 text-[12px] font-medium text-white">
+              <Images size={13} />
               {item.images.length}
             </span>
           )}
@@ -233,57 +262,66 @@ export function JournalCard({
   const Icon = k.icon;
   return (
     <CardShell item={item} onOpen={onOpen} onToggleFavorite={onToggleFavorite} className={className}>
-      <div className="p-3.5 pl-10">
-        <div className="flex items-center gap-1.5">
-          <Icon size={14} strokeWidth={2} className={`shrink-0 ${k.text}`} />
-          <span className="text-[14px] font-semibold text-ink-100 leading-snug">
+      <div className="flex-1 min-h-0 flex flex-col p-3 @[260px]:p-4">
+        {/* Room for the corner star: always where it can appear on hover;
+            on touch screens only when the entry is starred. */}
+        <div
+          className={`flex items-start gap-1.5 @[260px]:gap-2 ${
+            item.favorite ? 'pl-8' : 'pointer-fine:pl-8'
+          }`}
+        >
+          <Icon size={17} strokeWidth={2} className={`shrink-0 mt-[3px] ${k.text}`} />
+          <span className="min-w-0 line-clamp-2 text-[15px] @[260px]:text-[16.5px] font-semibold text-ink-100 leading-snug">
             {query ? <Highlighted text={item.title} query={query} /> : item.title}
           </span>
-          <EntryIcon icon={item.icon} />
+          <span className="mt-[3px]">
+            <EntryIcon icon={item.icon} />
+          </span>
         </div>
-        <div className={`mt-0.5 text-[11px] font-medium ${k.text} opacity-90`}>{k.label}</div>
-        <Preview item={item} query={query} lines={item.images.length ? 5 : 9} />
+        <div className={`mt-1 text-[13px] font-medium ${k.text}`}>{k.label}</div>
+        <Preview item={item} query={query} />
       </div>
     </CardShell>
   );
 }
 
-/** The yearly vision — a wider, calmer hero at the top of its year. */
+/** The yearly vision — two tiles wide, at the top of its year. */
 export function YearlyHero({
   item,
   query,
   onOpen,
   onToggleFavorite,
+  className,
 }: {
   item: JournalItem;
   query: string;
   onOpen: () => void;
   onToggleFavorite: () => void;
+  className?: string;
 }) {
   return (
-    <CardShell item={item} onOpen={onOpen} onToggleFavorite={onToggleFavorite} tint={0.12} className="rounded-3xl">
-      <div className="p-5 pl-12">
-        <div className="flex items-center gap-2.5">
-          <span className="w-9 h-9 rounded-xl flex items-center justify-center bg-violet-400/15 text-violet-400">
-            <Mountain size={18} strokeWidth={1.8} />
+    <CardShell
+      item={item}
+      onOpen={onOpen}
+      onToggleFavorite={onToggleFavorite}
+      tint={0.07}
+      className={className}
+    >
+      <div className="flex-1 min-h-0 flex flex-col p-4">
+        <div className="flex items-center gap-2.5 pl-8">
+          <span className="w-10 h-10 shrink-0 rounded-xl flex items-center justify-center bg-violet-400/15 text-violet-400">
+            <Mountain size={20} strokeWidth={1.8} />
           </span>
           <div className="min-w-0">
-            <div className="text-[15px] font-bold text-ink-100 flex items-center gap-2">
+            <div className="text-[18px] font-bold text-ink-100 flex items-center gap-2 leading-snug">
               {item.title}
               <EntryIcon icon={item.icon} />
             </div>
-            <div className="text-[11px] text-ink-300">החזון שלך לשנה</div>
+            <div className="text-[13px] text-ink-300">החזון שלך לשנה</div>
           </div>
         </div>
-        <Preview item={item} query={query} lines={5} />
+        <Preview item={item} query={query} />
       </div>
     </CardShell>
   );
-}
-
-/** Rough rendered height — used to balance the masonry columns. */
-export function estimateCardHeight(item: JournalItem): number {
-  const chars = visionPreviewText(item.content, 700).length;
-  const lines = Math.min(item.images.length ? 5 : 9, Math.ceil(chars / 34));
-  return 64 + lines * 21 + (item.images.length ? 176 : 0);
 }

@@ -14,11 +14,12 @@
 //                                   and asks for confirmation first.
 //   • sync        → re-render the user's WHOLE journal (every non-empty
 //                   vision_entries row) with the Google Docs API:
-//                     – tab 1 "יומן": title + "updated at" + a note;
-//                     – then one tab per year, newest year first; inside a
-//                       year, entries in writing order (oldest → newest).
+//                     – ONLY one tab per year, newest year first (no intro
+//                       tab); inside a year, entries in writing order
+//                       (oldest → newest).
 //                   Each entry = a one-line header (full date · kind, 14pt on
-//                   a soft colour) + its text (10pt). NO heading styles, so
+//                   "light green 3", the same for every kind) + its text
+//                   (10pt). NO heading styles, so
 //                   Docs builds no outline clutter. A year tab whose text did
 //                   not change is left alone; the rest is rewritten, which is
 //                   what keeps the doc a 1:1 mirror.
@@ -40,7 +41,6 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 const DOC_NAME = 'יומן — פרויקט מחויבות לעצמי';
-const TZ = 'Asia/Jerusalem';
 
 type Status = {
   connected: boolean;
@@ -217,13 +217,9 @@ const hex = (h: string): RGB => ({
   green: parseInt(h.slice(3, 5), 16) / 255,
   blue: parseInt(h.slice(5, 7), 16) / 255,
 });
-/** Soft "light 3" background per kind (Google Docs palette) for entry headers. */
-const KIND_BG: Record<Scope, RGB> = {
-  daily: hex('#d9ead3'),
-  weekly: hex('#cfe2f3'),
-  monthly: hex('#fce5cd'),
-  yearly: hex('#d9d2e9'),
-};
+/** Every entry header sits on the same soft green — Google Docs' palette
+ *  "light green 3" (owner's call, 28.11.2026: all headers one colour). */
+const HEADER_BG = hex('#d9ead3');
 const GREY = hex('#6f7a74');
 
 function ymd(key: string) {
@@ -430,29 +426,17 @@ function iconPrefix(icon: string | null): string {
   return `${clean(icon)} `;
 }
 
-const INTRO_TAB_TITLE = 'יומן';
-
-function introParas(stamp: string, empty: boolean): Para[] {
-  const paras: Para[] = [
-    { runs: [{ text: DOC_NAME, bold: true, size: 18 }], spaceBelow: 6 },
-    { runs: [{ text: `גיבוי אוטומטי מהאפליקציה · עודכן ${stamp}`, color: GREY }] },
-    {
-      runs: [
-        {
-          text: 'המסמך הזה הוא שכפול של היומן באפליקציה ומתעדכן אוטומטית. שינויים שנעשים כאן יוחלפו בסנכרון הבא — כתוב באפליקציה.',
-          color: GREY,
-        },
-      ],
-    },
-  ];
-  if (empty) paras.push({ runs: [{ text: 'עוד לא נכתב כלום ביומן.' }], spaceAbove: 12 });
-  return paras;
-}
+/** Only used while the journal is still empty (a doc needs one tab). */
+const EMPTY_TAB_TITLE = 'יומן';
+const EMPTY_PARAS: Para[] = [
+  { runs: [{ text: DOC_NAME, bold: true, size: 18 }], spaceBelow: 6 },
+  { runs: [{ text: 'עוד לא נכתב כלום ביומן.', color: GREY }] },
+];
 
 function yearParas(year: number, items: Item[]): Para[] {
   const paras: Para[] = [{ runs: [{ text: String(year), bold: true, size: 20 }], spaceBelow: 4 }];
   for (const it of items) {
-    const bg = KIND_BG[it.scope];
+    const bg = HEADER_BG;
     paras.push({
       runs: [
         { text: ` ${iconPrefix(it.icon)}${it.dateLabel}`, bold: true, size: 14, bg },
@@ -475,7 +459,14 @@ type DocTab = {
     body?: {
       content?: {
         endIndex?: number;
-        paragraph?: { elements?: { textRun?: { content?: string } }[] };
+        paragraph?: {
+          elements?: {
+            textRun?: {
+              content?: string;
+              textStyle?: { backgroundColor?: { color?: { rgbColor?: Partial<RGB> } } };
+            };
+          }[];
+        };
       }[];
     };
   };
@@ -519,6 +510,22 @@ function tabText(t: DocTab): string {
   return s;
 }
 
+const toHex = (c: Partial<RGB>) =>
+  `#${[c.red, c.green, c.blue].map((v) => Math.round((v ?? 0) * 255).toString(16).padStart(2, '0')).join('')}`;
+
+/** The background colours used in a tab — so a style change (e.g. the header
+ *  colour) still rewrites a year whose TEXT didn't change. */
+function tabBgs(t: DocTab): string {
+  const set = new Set<string>();
+  for (const el of t.documentTab?.body?.content ?? []) {
+    for (const e of el.paragraph?.elements ?? []) {
+      const c = e.textRun?.textStyle?.backgroundColor?.color?.rgbColor;
+      if (c && (e.textRun?.content ?? '').trim()) set.add(toHex(c));
+    }
+  }
+  return [...set].sort().join(',');
+}
+
 /** The last paragraph must carry text so whole-tab ranges reach it. */
 function trimTail(paras: Para[]): Para[] {
   const list = [...paras];
@@ -527,6 +534,15 @@ function trimTail(paras: Para[]): Para[] {
 }
 
 const parasText = (paras: Para[]) => trimTail(paras).map(paraText).join('\n');
+
+const parasBgs = (paras: Para[]) =>
+  [
+    ...new Set(
+      trimTail(paras).flatMap((p) => p.runs.filter((r) => r.bg && r.text.trim()).map((r) => toHex(r.bg as RGB))),
+    ),
+  ]
+    .sort()
+    .join(',');
 
 /** Replace a tab's whole content with `paras`, styled. */
 function tabRequests(tabId: string, endIndex: number, paras: Para[]): unknown[] {
@@ -623,49 +639,69 @@ function tabRequests(tabId: string, endIndex: number, paras: Para[]): unknown[] 
   return reqs;
 }
 
-/** Make the doc = [intro tab, newest year, …, oldest year]. Years whose text
- *  didn't change are left alone; the intro (with its "updated" stamp) is
- *  always rewritten. */
+/** Make the doc = [newest year, …, oldest year] — one tab per year, nothing
+ *  else (the old "יומן" intro tab is removed; owner's call, 28.11.2026).
+ *  Years whose text AND colours didn't change are left alone. */
 async function renderDoc(token: string, docId: string, items: Item[]): Promise<void> {
   listSeq = 0;
   const tabs = await getDocTabs(token, docId);
   if (tabs.length === 0) throw new DriveError('המסמך ב-Google Docs לא נמצא');
-  const intro = tabs[0];
   const years = [...new Set(items.map((i) => i.year))].sort((a, b) => b - a);
   const byYear = new Map(years.map((y) => [y, items.filter((i) => i.year === y)]));
 
-  // 1) Structure: rename the intro tab, drop stray tabs, add missing years.
-  const structure: unknown[] = [];
-  if (intro.tabProperties.title !== INTRO_TAB_TITLE) {
-    structure.push({
-      updateDocumentTabProperties: {
-        tabProperties: { tabId: intro.tabProperties.tabId, title: INTRO_TAB_TITLE },
-        fields: 'title',
-      },
-    });
+  // A doc must keep one tab: with nothing written yet, tab 1 says so.
+  if (years.length === 0) {
+    const first = tabs[0];
+    const structure: unknown[] = [];
+    if (first.tabProperties.title !== EMPTY_TAB_TITLE) {
+      structure.push({
+        updateDocumentTabProperties: {
+          tabProperties: { tabId: first.tabProperties.tabId, title: EMPTY_TAB_TITLE },
+          fields: 'title',
+        },
+      });
+    }
+    for (const c of first.childTabs ?? []) structure.push({ deleteTab: { tabId: c.tabProperties.tabId } });
+    for (const t of tabs.slice(1)) structure.push({ deleteTab: { tabId: t.tabProperties.tabId } });
+    await batchUpdate(token, docId, structure);
+    await batchUpdate(token, docId, tabRequests(first.tabProperties.tabId, tabEnd(first), EMPTY_PARAS));
+    return;
   }
-  const dropChildren = (t: DocTab) => {
-    for (const c of t.childTabs ?? []) structure.push({ deleteTab: { tabId: c.tabProperties.tabId } });
-  };
-  dropChildren(intro);
+
+  // 1) Structure: keep one tab per year, add the missing years in place, THEN
+  //    drop everything else (the old intro tab, a new doc's blank first tab,
+  //    duplicates, child tabs) — adding first means a tab always remains.
   const kept = new Map<number, DocTab>();
-  for (const t of tabs.slice(1)) {
+  const drop: string[] = [];
+  /** Top-level tabs in order, as they'll be while years are being added. */
+  const order: (number | null)[] = [];
+  for (const t of tabs) {
     const title = (t.tabProperties.title ?? '').trim();
     const y = /^\d{4}$/.test(title) ? Number(title) : NaN;
     if (byYear.has(y) && !kept.has(y)) {
       kept.set(y, t);
-      dropChildren(t);
+      order.push(y);
     } else {
-      structure.push({ deleteTab: { tabId: t.tabProperties.tabId } });
+      drop.push(t.tabProperties.tabId);
+      order.push(null);
     }
+    for (const c of t.childTabs ?? []) drop.push(c.tabProperties.tabId);
   }
+  const structure: unknown[] = [];
   const added: number[] = [];
   for (const y of years) {
     if (kept.has(y)) continue;
-    // Newer years come first; at this point every newer year's tab exists.
-    const index = 1 + years.filter((o) => o > y).length;
+    // Right before the first (older) year tab; else at the end.
+    let index = order.findIndex((o) => o !== null && o < y);
+    if (index < 0) index = order.length;
+    order.splice(index, 0, y);
     structure.push({ addDocumentTab: { tabProperties: { title: String(y), index } } });
     added.push(y);
+  }
+  // Child tabs before their parent, so no id is deleted twice.
+  const parents = new Set(tabs.map((t) => t.tabProperties.tabId));
+  for (const id of [...drop.filter((d) => !parents.has(d)), ...drop.filter((d) => parents.has(d))]) {
+    structure.push({ deleteTab: { tabId: id } });
   }
   const replies = await batchUpdate(token, docId, structure);
   const newTabId = new Map<number, string>();
@@ -676,19 +712,13 @@ async function renderDoc(token: string, docId: string, items: Item[]): Promise<v
   }
 
   // 2) Content.
-  const stamp = new Intl.DateTimeFormat('he-IL', {
-    timeZone: TZ,
-    dateStyle: 'long',
-    timeStyle: 'short',
-  }).format(new Date());
-  const content: unknown[] = [
-    ...tabRequests(intro.tabProperties.tabId, tabEnd(intro), introParas(stamp, items.length === 0)),
-  ];
+  const content: unknown[] = [];
   for (const y of years) {
     const paras = yearParas(y, byYear.get(y) ?? []);
     const old = kept.get(y);
     if (old) {
-      if (tabText(old) === `${parasText(paras)}\n`) continue; // unchanged year
+      const same = tabText(old) === `${parasText(paras)}\n` && tabBgs(old) === parasBgs(paras);
+      if (same) continue; // unchanged year
       content.push(...tabRequests(old.tabProperties.tabId, tabEnd(old), paras));
     } else {
       const id = newTabId.get(y);

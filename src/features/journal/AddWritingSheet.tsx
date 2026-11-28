@@ -2,10 +2,12 @@
 // AddWritingSheet — "הוסף כתיבה": bring writing from ANY date into the journal
 // (the goal: move every old notebook in, comfortably, mostly by voice).
 // ----------------------------------------------------------------------------
-//   • Date: type it the quick way — "28 11 2020", "28.11.20", "28/11", or tap
-//     היום / אתמול. The parsed date is shown right away (or what's wrong).
-//   • Kind: יומי · journaling (default) / חזון שבועי / חודשי / שנתי — and the
-//     exact period it will be filed under ("שבוע 22–28 בנובמבר 2020").
+//   • Top, centred and small (owner's call, 28.11.2026): three free-text
+//     fields יום · חודש · שנה (month may be a number or a Hebrew name; typing
+//     "28 11 2020" into the day field fills all three), and beside them a
+//     dropdown for the kind — יומי · journaling (default) / חזון שבועי /
+//     חודשי / שנתי. One small line under them shows the date it understood
+//     and the period it will be filed under ("שבוע 22–28 בנובמבר 2020").
 //   • Text: type, or press the mic and read the notebook aloud (Hebrew, live).
 //     Spoken "נקודה" / "פסקה חדשה" become punctuation / breaks.
 //   • Live check: every dictated sentence is checked (Claude, via
@@ -17,11 +19,13 @@
 //   • A draft is saved continuously on this device — closing loses nothing.
 //   • Writing on a date that already has an entry is ADDED at its end.
 // ============================================================================
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
   CheckCheck,
+  ChevronDown,
+  ChevronLeft,
   Loader2,
   Mic,
   MicOff,
@@ -47,7 +51,19 @@ import { logActivitySoft } from './activity';
 const KINDS: VisionScope[] = ['daily', 'weekly', 'monthly', 'yearly'];
 
 type Img = { path: string; width: number; height: number };
-type Draft = { dateText: string; scope: VisionScope; text: string; images: Img[] };
+type Draft = {
+  day: string;
+  month: string;
+  year: string;
+  /** v1 drafts kept the date as one string. */
+  dateText?: string;
+  scope: VisionScope;
+  text: string;
+  images: Img[];
+};
+
+/** What a save changed — so "אחורה" in the journal can take it back. */
+export type WritingChange = { title: string; before: unknown | null; after: unknown };
 type Tone = 'pending' | 'ok' | 'unsure' | 'flag';
 type Sentence = {
   id: string;
@@ -89,6 +105,25 @@ export function parseDateInput(input: string, today = new Date()): Date | null {
   const date = new Date(y, m - 1, d);
   if (date.getMonth() !== m - 1 || date.getDate() !== d) return null; // 31.2 etc.
   return date;
+}
+
+/** "נובמבר" / "בנובמבר" / "נוב" → 11 (0 = not a month name). */
+function monthFromName(s: string): number {
+  const t = s.trim().replace(/^ב(?=\S{3})/, '');
+  if (t.length < 3) return 0;
+  const i = HEB_MONTHS.findIndex((m) => m === t || m.startsWith(t));
+  return i + 1;
+}
+
+/** The three date fields → a date (empty year = this year). */
+export function dateFromParts(day: string, month: string, year: string, today = new Date()): Date | null {
+  const d = day.trim();
+  const mt = month.trim();
+  const y = year.trim();
+  if (!/^\d{1,2}$/.test(d) || !mt || (y && !/^\d{2,4}$/.test(y))) return null;
+  const m = /^\d{1,2}$/.test(mt) ? Number(mt) : monthFromName(mt);
+  if (!m) return null;
+  return parseDateInput(`${d} ${m}${y ? ` ${y}` : ''}`, today);
 }
 
 function periodLabel(scope: VisionScope, key: string): string {
@@ -136,10 +171,22 @@ export function AddWritingSheet({
   uid: string;
   rows: JournalRow[];
   onClose: () => void;
-  onSaved: (scope: VisionScope, periodKey: string) => void;
+  onSaved: (scope: VisionScope, periodKey: string, change: WritingChange, keepOpen: boolean) => void;
 }) {
-  const [dateText, setDateText] = useState('');
+  const [day, setDay] = useState('');
+  const dayRef = useRef<HTMLInputElement>(null);
+  /** "נשמר ✓ …" after "שמור והבא" — cleared as soon as the next one starts. */
+  const [savedNote, setSavedNote] = useState<string | null>(null);
+  const [month, setMonth] = useState('');
+  const [year, setYear] = useState('');
+  const monthRef = useRef<HTMLInputElement>(null);
+  const yearRef = useRef<HTMLInputElement>(null);
   const [scope, setScope] = useState<VisionScope>('daily');
+  const setDateParts = (dt: Date) => {
+    setDay(String(dt.getDate()));
+    setMonth(String(dt.getMonth() + 1));
+    setYear(String(dt.getFullYear()));
+  };
   const [text, setText] = useState('');
   const [images, setImages] = useState<Img[]>([]);
   const [uploading, setUploading] = useState(0);
@@ -164,7 +211,13 @@ export function AddWritingSheet({
       const raw = localStorage.getItem(draftKey(uid));
       if (raw) {
         const d = JSON.parse(raw) as Partial<Draft>;
-        setDateText(d.dateText ?? '');
+        const old = d.day === undefined && d.dateText ? parseDateInput(d.dateText) : null;
+        if (old) setDateParts(old);
+        else {
+          setDay(d.day ?? '');
+          setMonth(d.month ?? '');
+          setYear(d.year ?? '');
+        }
         setScope(d.scope ?? 'daily');
         setText(d.text ?? '');
         setImages(Array.isArray(d.images) ? d.images : []);
@@ -179,14 +232,18 @@ export function AddWritingSheet({
     if (!open || !loadedRef.current) return;
     const t = window.setTimeout(() => {
       try {
-        if (!dateText && !text && images.length === 0) localStorage.removeItem(draftKey(uid));
-        else localStorage.setItem(draftKey(uid), JSON.stringify({ dateText, scope, text, images }));
+        if (!day && !month && !year && !text && images.length === 0) {
+          localStorage.removeItem(draftKey(uid));
+        } else {
+          const draft: Draft = { day, month, year, scope, text, images };
+          localStorage.setItem(draftKey(uid), JSON.stringify(draft));
+        }
       } catch {
         /* storage full / blocked — the draft is best-effort */
       }
     }, 400);
     return () => window.clearTimeout(t);
-  }, [open, uid, dateText, scope, text, images]);
+  }, [open, uid, day, month, year, scope, text, images]);
 
   // ── Sentence checking (batched) ───────────────────────────────────────
   const queue = useRef<Sentence[]>([]);
@@ -275,7 +332,8 @@ export function AddWritingSheet({
   };
 
   // ── Derived ───────────────────────────────────────────────────────────
-  const date = useMemo(() => parseDateInput(dateText), [dateText]);
+  const date = useMemo(() => dateFromParts(day, month, year), [day, month, year]);
+  const dateTyped = !!(day.trim() || month.trim() || year.trim());
   const periodKey = date ? getPeriodKey(scope, date) : null;
   const existing = useMemo(() => {
     if (!periodKey) return null;
@@ -292,14 +350,64 @@ export function AddWritingSheet({
 
   const canSave = !!periodKey && (text.trim().length > 0 || images.length > 0) && !saving && uploading === 0;
 
+  // ── Date fields ───────────────────────────────────────────────────────
+  // Day: "28 11 2020" / "28.11.20" / "היום" typed here fills all three; two
+  // digits (or "28.") jump on to the month, and the month likewise to the year.
+  const onDay = (v: string) => {
+    const t = v.trim();
+    if (/\d[\s./\-,\\]+\d/.test(t) || t === 'היום' || t === 'אתמול') {
+      const dt = parseDateInput(t);
+      if (dt) {
+        setDateParts(dt);
+        return;
+      }
+    }
+    if (/^\d{3,}$/.test(t)) {
+      // "28112020" typed fast / pasted → 28 · 11 · 2020.
+      setDay(t.slice(0, 2));
+      onMonth(t.slice(2));
+      if (t.length < 4) monthRef.current?.focus(); // "281" → month still open
+      return;
+    }
+    const end = /^(\d{1,2})[\s./\-,\\]$/.exec(v);
+    if (end) {
+      setDay(end[1]);
+      monthRef.current?.focus();
+      return;
+    }
+    setDay(v);
+    if (/^\d{2}$/.test(t)) monthRef.current?.focus();
+  };
+  const onMonth = (v: string) => {
+    const t = v.trim();
+    if (/^\d{3,}$/.test(t)) {
+      setMonth(t.slice(0, 2));
+      setYear(t.slice(2, 6));
+      yearRef.current?.focus();
+      return;
+    }
+    const end = /^(\d{1,2})[\s./\-,\\]$/.exec(v);
+    if (end) {
+      setMonth(end[1]);
+      yearRef.current?.focus();
+      return;
+    }
+    setMonth(v);
+    if (/^\d{2}$/.test(t)) yearRef.current?.focus();
+  };
+
   // ── Actions ───────────────────────────────────────────────────────────
   const close = () => {
     dictation.stop();
     onClose();
   };
 
-  const save = async () => {
+  /** `next` = "שמור והבא": stay open for the next notebook entry — text
+   *  cleared, kind + month + year kept, the day field focused, and the
+   *  read-aloud keeps going if it was on. */
+  const save = async (next = false) => {
     if (!canSave || !periodKey) return;
+    const wasListening = dictation.listening;
     dictation.stop();
     setSaving(true);
     setError(null);
@@ -317,7 +425,8 @@ export function AddWritingSheet({
         content: prev?.content?.length ? [...prev.content, { type: 'paragraph' }, ...blocks] : blocks,
       };
       await upsertVisionEntry(uid, scope, periodKey, content);
-      logActivitySoft({ action: 'added', scope, periodKey, title: periodLabel(scope, periodKey) });
+      const title = periodLabel(scope, periodKey);
+      logActivitySoft({ action: 'added', scope, periodKey, title });
       try {
         localStorage.removeItem(draftKey(uid));
       } catch {
@@ -326,8 +435,20 @@ export function AddWritingSheet({
       setText('');
       setImages([]);
       setSentences([]);
-      setDateText('');
-      onSaved(scope, periodKey);
+      const change = { title, before: existing ? existing.content : null, after: content };
+      if (next) {
+        setDay('');
+        setSavedNote(`נשמר ✓ ${title}`);
+        onSaved(scope, periodKey, change, true);
+        requestAnimationFrame(() => dayRef.current?.focus());
+        if (wasListening) dictation.start();
+        return;
+      }
+      setDay('');
+      setMonth('');
+      setYear('');
+      setScope('daily');
+      onSaved(scope, periodKey, change, false);
     } catch (err) {
       console.error('[add writing] save failed', err);
       setError('השמירה נכשלה — בדוק את החיבור ונסה שוב. הטיוטה נשמרה.');
@@ -335,6 +456,11 @@ export function AddWritingSheet({
       setSaving(false);
     }
   };
+
+  // The "נשמר ✓" note goes away once the next entry is under way.
+  useEffect(() => {
+    if (text || day) setSavedNote(null);
+  }, [text, day]);
 
   const addImages = async (files: FileList | null) => {
     if (!files?.length) return;
@@ -364,7 +490,7 @@ export function AddWritingSheet({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !dictation.listening) close();
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void save();
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void save(true);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -407,73 +533,63 @@ export function AddWritingSheet({
         {/* Body */}
         <div data-scroll-root dir="ltr" className="flex-1 overflow-y-auto vision-feed-scroll">
           <div dir="rtl" className="px-5 py-4 space-y-4">
-            {/* Date */}
-            <section>
-              <label className="block text-[12.5px] font-semibold text-ink-300 mb-1.5">תאריך</label>
-              <div className="flex items-center gap-2">
-                <input
-                  value={dateText}
-                  onChange={(e) => setDateText(e.target.value)}
-                  inputMode="numeric"
-                  placeholder="למשל 28 11 2020"
-                  autoFocus
-                  className="flex-1 h-12 rounded-2xl bg-surface-base/60 border border-surface-border px-4 text-[16px] text-ink-100 tabular-nums placeholder:text-ink-500 focus:outline-none focus:border-forest-700/60"
-                />
-                {['היום', 'אתמול'].map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => setDateText(q)}
-                    className="h-12 px-3.5 rounded-2xl bg-surface-raised text-[13px] text-ink-100 hover:bg-surface-border/70 transition-colors"
-                  >
-                    {q}
-                  </button>
-                ))}
-              </div>
-              <p className={`mt-1.5 text-[12.5px] min-h-[1.2em] ${date ? 'text-forest-500' : 'text-amber-500'}`}>
-                {date
-                  ? `✓ ${dayTitle(getPeriodKey('daily', date))} ${date.getFullYear()}`
-                  : dateText.trim()
-                    ? 'לא הבנתי את התאריך — כתוב יום חודש שנה, למשל 28 11 2020'
-                    : ''}
-              </p>
-            </section>
-
-            {/* Kind */}
-            <section>
-              <label className="block text-[12.5px] font-semibold text-ink-300 mb-1.5">סוג</label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {KINDS.map((k) => {
-                  const M = KIND_META[k];
-                  const I = M.icon;
-                  const on = k === scope;
-                  return (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => setScope(k)}
-                      aria-pressed={on}
-                      className={`h-12 rounded-2xl border text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
-                        on
-                          ? `${M.bg} ${M.text} border-current`
-                          : 'border-surface-border text-ink-300 hover:text-ink-100 hover:bg-surface-raised'
-                      }`}
-                    >
-                      <I size={15} />
-                      {M.label}
-                    </button>
-                  );
-                })}
-              </div>
-              {periodKey && (
-                <div className={`mt-2 rounded-xl px-3.5 py-2 text-[12.5px] ${K.bg}`}>
-                  <span className="text-ink-300">יישמר תחת: </span>
-                  <span className={`font-semibold ${K.text}`}>{periodLabel(scope, periodKey)}</span>
-                  {existing && (
-                    <div className="text-ink-300 mt-0.5">כבר יש כתיבה כאן — מה שתוסיף יתווסף בסופה.</div>
-                  )}
+            {/* Date (small, centred: יום · חודש · שנה) + the kind beside it */}
+            <section className="flex flex-col items-center">
+              <div className="flex items-center justify-center gap-2.5 flex-wrap">
+                <div className="flex items-center gap-1.5" role="group" aria-label="תאריך">
+                  <DatePart
+                    ref={dayRef}
+                    value={day}
+                    onChange={onDay}
+                    placeholder="יום"
+                    width="w-14"
+                    inputMode="numeric"
+                    autoFocus
+                  />
+                  <DatePart
+                    ref={monthRef}
+                    value={month}
+                    onChange={onMonth}
+                    placeholder="חודש"
+                    width="w-[5.5rem]"
+                  />
+                  <DatePart
+                    ref={yearRef}
+                    value={year}
+                    onChange={(v) => setYear(v.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="שנה"
+                    width="w-[4.5rem]"
+                    inputMode="numeric"
+                  />
                 </div>
-              )}
+                <KindMenu value={scope} onChange={setScope} />
+              </div>
+              <p
+                className={`mt-2 text-[13px] text-center leading-relaxed min-h-[1.4em] ${
+                  date ? 'text-ink-300' : 'text-amber-500'
+                }`}
+              >
+                {date && periodKey ? (
+                  <>
+                    <span className="text-forest-500 font-medium">
+                      ✓ {dayTitle(getPeriodKey('daily', date))} {date.getFullYear()}
+                    </span>
+                    {scope !== 'daily' && (
+                      <>
+                        {' · יישמר תחת: '}
+                        <span className={`font-semibold ${K.text}`}>{periodLabel(scope, periodKey)}</span>
+                      </>
+                    )}
+                    {existing && (
+                      <span className="block">כבר יש כתיבה כאן — מה שתוסיף יתווסף בסופה.</span>
+                    )}
+                  </>
+                ) : dateTyped ? (
+                  'לא הבנתי את התאריך — יום, חודש (מספר או שם) ושנה'
+                ) : (
+                  ''
+                )}
+              </p>
             </section>
 
             {/* Dictation bar */}
@@ -656,20 +772,134 @@ export function AddWritingSheet({
 
         {/* Footer */}
         <footer className="shrink-0 border-t border-surface-border/60 px-5 py-3 pb-safe flex items-center gap-3">
-          <p className="flex-1 text-[11.5px] text-ink-500">
-            {error ? <span className="text-red-400">{error}</span> : 'הטיוטה נשמרת אוטומטית במכשיר הזה'}
+          <p className="flex-1 min-w-0 text-[12px] text-ink-500">
+            {error ? (
+              <span className="text-red-400">{error}</span>
+            ) : savedNote ? (
+              <span className="text-forest-500 font-semibold">{savedNote} — אפשר להמשיך לבא</span>
+            ) : (
+              'הטיוטה נשמרת אוטומטית במכשיר הזה'
+            )}
           </p>
           <button
             type="button"
-            onClick={() => void save()}
+            onClick={() => void save(false)}
             disabled={!canSave}
-            className="h-12 px-7 rounded-full bg-forest-700 text-on-accent text-[15px] font-semibold flex items-center gap-2 hover:bg-forest-600 disabled:opacity-40 transition-colors"
+            className="h-12 px-4 rounded-full bg-surface-raised text-ink-100 text-[14px] font-medium hover:bg-surface-border/70 disabled:opacity-40 transition-colors"
           >
-            {saving ? <Loader2 size={18} className="animate-spin" /> : <Check size={18} />}
-            שמור ביומן
+            שמור וסגור
+          </button>
+          <button
+            type="button"
+            onClick={() => void save(true)}
+            disabled={!canSave}
+            title="שומר ומשאיר את החלון פתוח לכתיבה הבאה (Ctrl+Enter)"
+            className="h-12 px-6 rounded-full bg-forest-700 text-on-accent text-[15px] font-semibold flex items-center gap-2 hover:bg-forest-600 disabled:opacity-40 transition-colors"
+          >
+            {saving ? <Loader2 size={18} className="animate-spin" /> : <ChevronLeft size={18} />}
+            שמור והבא
           </button>
         </footer>
       </div>
+    </div>
+  );
+}
+
+/** One small, centred date field (יום / חודש / שנה). */
+const DatePart = forwardRef<
+  HTMLInputElement,
+  {
+    value: string;
+    onChange: (v: string) => void;
+    placeholder: string;
+    width: string;
+    inputMode?: 'numeric' | 'text';
+    autoFocus?: boolean;
+  }
+>(function DatePart({ value, onChange, placeholder, width, inputMode = 'text', autoFocus }, ref) {
+  return (
+    <input
+      ref={ref}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      onFocus={(e) => e.target.select()}
+      placeholder={placeholder}
+      aria-label={placeholder}
+      inputMode={inputMode}
+      autoFocus={autoFocus}
+      className={`${width} h-10 rounded-xl bg-surface-base/60 border border-surface-border px-2 text-center text-[15px] text-ink-100 tabular-nums placeholder:text-ink-500 focus:outline-none focus:border-forest-700/60`}
+    />
+  );
+});
+
+/** The kind dropdown beside the date — יומי · journaling by default. */
+function KindMenu({ value, onChange }: { value: VisionScope; onChange: (k: VisionScope) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation(); // close the menu, not the whole sheet
+      setOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  const K = KIND_META[value];
+  const I = K.icon;
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="סוג הכתיבה"
+        className={`h-10 pr-3 pl-2.5 rounded-full border border-surface-border hover:border-forest-700/50 flex items-center gap-2 text-[14px] font-medium transition-colors ${K.bg} ${K.text}`}
+      >
+        <I size={16} />
+        <span>{K.label}</span>
+        <ChevronDown size={15} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div
+          role="listbox"
+          className="absolute top-full right-0 mt-1.5 z-40 w-56 rounded-2xl border border-surface-border bg-surface-card shadow-2xl shadow-black/40 p-1.5 animate-modal-fade-in"
+        >
+          {KINDS.map((k) => {
+            const M = KIND_META[k];
+            const MI = M.icon;
+            const on = k === value;
+            return (
+              <button
+                key={k}
+                type="button"
+                role="option"
+                aria-selected={on}
+                onClick={() => {
+                  onChange(k);
+                  setOpen(false);
+                }}
+                className={`w-full h-10 px-3 rounded-xl flex items-center gap-2.5 text-[14px] text-ink-100 transition-colors ${
+                  on ? 'bg-forest-700/15' : 'hover:bg-surface-raised'
+                }`}
+              >
+                <MI size={16} className={M.text} />
+                <span className="flex-1 text-right">{M.label}</span>
+                <Check size={15} className={on ? 'text-forest-500' : 'invisible'} />
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
