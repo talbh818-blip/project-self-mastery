@@ -2,10 +2,16 @@
 // api/gdocs — the Google Docs journal mirror (Vercel serverless, Node runtime).
 // ----------------------------------------------------------------------------
 // POST { action } with `Authorization: Bearer <user's Supabase access token>`:
-//   • status      → { connected, docUrl, lastSyncedAt, lastError }
+//   • status      → { connected, docUrl, docName, lastSyncedAt, lastError }
 //   • connect     → body.refresh_token (from the OAuth round-trip that added the
-//                   drive.file scope). Stored server-side, then a first sync
-//                   creates the doc.
+//                   drive.file scope) + optional body.doc_id. Stored
+//                   server-side, then a first sync fills the doc:
+//                     – no doc_id → a NEW doc is created;
+//                     – doc_id    → an EXISTING doc the user chose in the
+//                                   Google Picker (drive.file grants access to
+//                                   exactly that file). Its content is replaced
+//                                   by the journal — the app warns about that
+//                                   and asks for confirmation first.
 //   • sync        → re-render the user's WHOLE journal (every non-empty
 //                   vision_entries row) as HTML and replace the doc's content
 //                   via a Drive import (HTML → Google Doc conversion). A full
@@ -34,6 +40,7 @@ const TZ = 'Asia/Jerusalem';
 type Status = {
   connected: boolean;
   docUrl: string | null;
+  docName: string | null;
   lastSyncedAt: string | null;
   lastError: string | null;
   /** false = this deployment isn't configured for Google Docs (env missing). */
@@ -45,6 +52,7 @@ type LinkRow = {
   refresh_token: string;
   doc_id: string | null;
   doc_url: string | null;
+  doc_name: string | null;
   last_synced_at: string | null;
   last_error: string | null;
 };
@@ -52,6 +60,7 @@ type LinkRow = {
 const DISCONNECTED: Status = {
   connected: false,
   docUrl: null,
+  docName: null,
   lastSyncedAt: null,
   lastError: null,
 };
@@ -61,6 +70,7 @@ function toStatus(row: LinkRow | null): Status {
   return {
     connected: true,
     docUrl: row.doc_url,
+    docName: row.doc_name,
     lastSyncedAt: row.last_synced_at,
     lastError: row.last_error,
   };
@@ -111,27 +121,39 @@ async function accessTokenFrom(refreshToken: string): Promise<string> {
   return json.access_token;
 }
 
-/** The doc's id + link if it still exists and isn't in the trash, else null. */
-async function existingDoc(
-  token: string,
-  docId: string,
-): Promise<{ id: string; url: string } | null> {
+type DocInfo = { id: string; url: string; name: string };
+
+const GDOC_MIME = 'application/vnd.google-apps.document';
+
+/** The Google Doc's id + link + title if it still exists, isn't in the trash
+ *  and really is a Google Doc — else null. */
+async function existingDoc(token: string, docId: string): Promise<DocInfo | null> {
   const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(docId)}?fields=id,trashed,webViewLink`,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(docId)}?fields=id,name,mimeType,trashed,webViewLink`,
     { headers: { Authorization: `Bearer ${token}` } },
   );
   if (res.status === 404) return null;
   if (!res.ok) throw await driveError('get', res);
-  const f = (await res.json()) as { id: string; trashed?: boolean; webViewLink?: string };
-  if (f.trashed) return null;
-  return { id: f.id, url: f.webViewLink ?? `https://docs.google.com/document/d/${f.id}/edit` };
+  const f = (await res.json()) as {
+    id: string;
+    name?: string;
+    mimeType?: string;
+    trashed?: boolean;
+    webViewLink?: string;
+  };
+  if (f.trashed || f.mimeType !== GDOC_MIME) return null;
+  return {
+    id: f.id,
+    url: f.webViewLink ?? `https://docs.google.com/document/d/${f.id}/edit`,
+    name: f.name || DOC_NAME,
+  };
 }
 
-async function createDoc(token: string, html: string): Promise<{ id: string; url: string }> {
+async function createDoc(token: string, html: string): Promise<DocInfo> {
   const boundary = `----journal${Date.now().toString(36)}`;
   const body =
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
-    JSON.stringify({ name: DOC_NAME, mimeType: 'application/vnd.google-apps.document' }) +
+    JSON.stringify({ name: DOC_NAME, mimeType: GDOC_MIME }) +
     `\r\n--${boundary}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n` +
     html +
     `\r\n--${boundary}--`;
@@ -148,7 +170,11 @@ async function createDoc(token: string, html: string): Promise<{ id: string; url
   );
   if (!res.ok) throw await driveError('create', res);
   const f = (await res.json()) as { id: string; webViewLink?: string };
-  return { id: f.id, url: f.webViewLink ?? `https://docs.google.com/document/d/${f.id}/edit` };
+  return {
+    id: f.id,
+    url: f.webViewLink ?? `https://docs.google.com/document/d/${f.id}/edit`,
+    name: DOC_NAME,
+  };
 }
 
 /** Replace the doc's entire content with freshly-converted HTML. */
@@ -410,7 +436,7 @@ function renderJournalHtml(rows: EntryRow[]): string {
 async function loadLink(db: SupabaseClient, userId: string): Promise<LinkRow | null> {
   const { data, error } = await db
     .from('google_docs_links')
-    .select('user_id, refresh_token, doc_id, doc_url, last_synced_at, last_error')
+    .select('user_id, refresh_token, doc_id, doc_url, doc_name, last_synced_at, last_error')
     .eq('user_id', userId)
     .maybeSingle();
   if (error) throw error;
@@ -446,9 +472,21 @@ async function sync(db: SupabaseClient, link: LinkRow): Promise<Status> {
   const now = new Date().toISOString();
   await db
     .from('google_docs_links')
-    .update({ doc_id: doc.id, doc_url: doc.url, last_synced_at: now, last_error: null })
+    .update({
+      doc_id: doc.id,
+      doc_url: doc.url,
+      doc_name: doc.name,
+      last_synced_at: now,
+      last_error: null,
+    })
     .eq('user_id', link.user_id);
-  return { connected: true, docUrl: doc.url, lastSyncedAt: now, lastError: null };
+  return {
+    connected: true,
+    docUrl: doc.url,
+    docName: doc.name,
+    lastSyncedAt: now,
+    lastError: null,
+  };
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -487,6 +525,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const body = (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body ?? {}) as {
     action?: string;
     refresh_token?: string;
+    doc_id?: string;
   };
 
   try {
@@ -502,16 +541,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           return;
         }
         // Prove the token works before storing it.
-        await accessTokenFrom(refreshToken);
-        const prev = await loadLink(db, userId);
+        const token = await accessTokenFrom(refreshToken);
+        // The user picked an existing doc → it must be a live Google Doc this
+        // grant can reach (drive.file: only files the user picked / we made).
+        let chosen: DocInfo | null = null;
+        if (typeof body.doc_id === 'string' && body.doc_id) {
+          try {
+            chosen = await existingDoc(token, body.doc_id);
+          } catch {
+            chosen = null;
+          }
+          if (!chosen) {
+            res.status(400).json({ error: 'לא הצלחנו לפתוח את המסמך שנבחר — נסה לבחור שוב' });
+            return;
+          }
+        }
         const { error } = await db.from('google_docs_links').upsert(
           {
             user_id: userId,
             refresh_token: refreshToken,
-            // Reconnecting keeps writing to the SAME doc (if it still exists).
-            doc_id: prev?.doc_id ?? null,
-            doc_url: prev?.doc_url ?? null,
+            // The user's explicit choice: the picked doc, or none → the first
+            // sync creates a NEW doc.
+            doc_id: chosen?.id ?? null,
+            doc_url: chosen?.url ?? null,
+            doc_name: chosen?.name ?? null,
             connected_at: new Date().toISOString(),
+            last_synced_at: null,
             last_error: null,
           },
           { onConflict: 'user_id' },
