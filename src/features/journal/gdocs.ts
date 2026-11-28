@@ -9,10 +9,18 @@
 // that's emptied in the app disappears from the doc too).
 //
 // Connecting = a Google OAuth round-trip that ADDS the `drive.file` scope
-// (access only to files this app creates — never the rest of the Drive), with
-// offline access so Google hands back a refresh token. The token goes straight
-// to the server and is stored in a table no browser can read (see migration
-// 0055); the app only ever reads status (connected / doc link / last sync).
+// (access only to files this app creates or the user picks — never the rest
+// of the Drive), with offline access so Google hands back a refresh token. The
+// token goes straight to the server and is stored in a table no browser can
+// read (see migration 0055); the app only ever reads status (connected / doc
+// link + name / last sync).
+//
+// The user chooses WHICH doc is the backup (Journal screen only):
+//   • mode 'new'  → the server creates a fresh doc on the first sync.
+//   • mode 'pick' → after the round-trip the Google Picker (picker.ts) opens
+//     on their Docs; they pick one, confirm that its content will be REPLACED
+//     by the journal, and only then is the link stored. Until confirmed, the
+//     tokens live in memory only.
 //
 // Round-trip details:
 //   • redirectTo is the bare ORIGIN — the same URL the normal login uses, so it
@@ -27,8 +35,12 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from '../../lib/supabase';
+import { openDocPicker, type PickedDoc } from './picker';
 
 const API = '/api/gdocs';
+/** Thrown by `call` when /api/gdocs isn't there at all (non-JSON answer). */
+const NO_API = 'השרת לא זמין';
+const STATUS_ERR = 'לא הצלחנו לבדוק את מצב הגיבוי — נסה שוב בעוד רגע';
 export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const PENDING_KEY = 'gdocs:connect-pending';
 const CONNECTED_KEY = 'gdocs:connected';
@@ -39,18 +51,28 @@ const PENDING_MAX_AGE_MS = 15 * 60_000;
 export type GdocsStatus = {
   connected: boolean;
   docUrl: string | null;
+  /** Title of the linked doc (null until the first sync names it). */
+  docName?: string | null;
   lastSyncedAt: string | null;
   lastError: string | null;
   /** false = the server isn't configured for Google Docs yet (feature off). */
   available?: boolean;
 };
 
-type Pending = { uid: string; returnTo: string; at: number };
+export type ConnectMode = 'new' | 'pick';
+
+type Pending = { uid: string; returnTo: string; at: number; mode?: ConnectMode };
+
+/** "Choose an existing doc" flow, after the OAuth round-trip came back. */
+export type PickState =
+  | { stage: 'choose' } // waiting for the user to open the Picker
+  | { stage: 'confirm'; doc: PickedDoc }; // picked — confirm the overwrite
 
 type State = {
   status: GdocsStatus | null; // null = not loaded yet
-  busy: 'connecting' | 'syncing' | 'disconnecting' | null;
+  busy: 'connecting' | 'picking' | 'syncing' | 'disconnecting' | null;
   error: string | null;
+  pick: PickState | null;
   /** Set when returning from the OAuth round-trip: the screen we came back to
    *  should open the Google Docs sheet to show the outcome. */
   sheetRequested: boolean;
@@ -62,11 +84,16 @@ const INITIAL: State = {
   status: null,
   busy: null,
   error: null,
+  pick: null,
   sheetRequested: false,
   returnTo: null,
 };
 
-// ─── Tiny shared store (User row + Journal sheet read the same state) ──────
+/** Google tokens from a 'pick' round-trip, held IN MEMORY ONLY until the user
+ *  confirms a doc (then the refresh token goes to the server) or cancels. */
+let pickTokens: { refresh: string; access: string } | null = null;
+
+// ─── Tiny shared store (Journal header dot + sheet read the same state) ─────
 
 let state: State = INITIAL;
 const listeners = new Set<() => void>();
@@ -102,6 +129,9 @@ export function useGoogleDocs() {
   return {
     ...s,
     connect: startGoogleDocsConnect,
+    choosePickedDoc,
+    confirmPickedDoc,
+    cancelPick,
     disconnect: disconnectGoogleDocs,
     syncNow: () => syncGoogleDocsNow(true),
     refresh: refreshGoogleDocsStatus,
@@ -144,7 +174,7 @@ async function call<T>(
   // No API behind this URL (e.g. local `vite` dev) answers with the SPA's
   // index.html — treat anything that isn't JSON as "unavailable".
   if (!(res.headers.get('content-type') ?? '').includes('application/json')) {
-    throw new Error('השרת לא זמין');
+    throw new Error(NO_API);
   }
   const json = (await res.json()) as T & { error?: string };
   if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
@@ -160,6 +190,7 @@ export function resetGoogleDocsState(): void {
     syncTimer = null;
   }
   syncAgain = false;
+  pickTokens = null;
   state = INITIAL;
   try {
     localStorage.removeItem(CONNECTED_KEY);
@@ -171,6 +202,7 @@ export function resetGoogleDocsState(): void {
 
 let loadingStatus = false;
 export async function refreshGoogleDocsStatus(): Promise<void> {
+  if (loadingStatus) return;
   loadingStatus = true;
   try {
     const status = await call<GdocsStatus>('status');
@@ -178,29 +210,34 @@ export async function refreshGoogleDocsStatus(): Promise<void> {
     // raced it (e.g. fired on mount right after the OAuth return) must not
     // overwrite the fresher result.
     if (state.busy === 'connecting' || state.busy === 'disconnecting') return;
-    setState({ status });
-  } catch {
-    // Server unreachable — show "not available" rather than spin forever.
-    if (!state.status) {
-      setState({
-        status: {
-          connected: false,
-          docUrl: null,
-          lastSyncedAt: null,
-          lastError: null,
-          available: false,
-        },
-      });
-    }
+    setState({ status, error: state.error === STATUS_ERR ? null : state.error });
+  } catch (err) {
+    if (state.status) return; // keep the last good status
+    // No API behind /api/gdocs (non-JSON) → the feature isn't there: "בקרוב".
+    // Any other failure is a real error → say so (and the sheet re-checks
+    // every time it opens) instead of pretending the feature is off.
+    const noApi = errMsg(err) === NO_API;
+    setState({
+      status: {
+        connected: false,
+        docUrl: null,
+        lastSyncedAt: null,
+        lastError: null,
+        available: noApi ? false : undefined,
+      },
+      error: noApi ? null : STATUS_ERR,
+    });
   } finally {
     loadingStatus = false;
   }
 }
 
 /** Kick off the OAuth round-trip that grants `drive.file` + offline access.
- *  Lands back on the origin; the session handler below finishes it. */
-export async function startGoogleDocsConnect(): Promise<void> {
-  setState({ busy: 'connecting', error: null });
+ *  Lands back on the origin; the session handler below finishes it.
+ *  mode 'new' → a new doc; 'pick' → the user then chooses an existing doc. */
+export async function startGoogleDocsConnect(mode: ConnectMode = 'new'): Promise<void> {
+  pickTokens = null;
+  setState({ busy: 'connecting', error: null, pick: null });
   const { data } = await supabase.auth.getSession();
   const user = data.session?.user;
   if (!user) {
@@ -211,6 +248,7 @@ export async function startGoogleDocsConnect(): Promise<void> {
     uid: user.id,
     returnTo: window.location.pathname,
     at: Date.now(),
+    mode,
   };
   try {
     sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
@@ -248,8 +286,9 @@ function readPending(): Pending | null {
 
 /**
  * Called with every session the auth layer sees. If we're returning from the
- * "connect Google Docs" round-trip, hand the provider refresh token to the
- * server (once) and create + fill the doc.
+ * "connect Google Docs" round-trip: mode 'new' → hand the provider refresh
+ * token to the server (once), which creates + fills a new doc; mode 'pick' →
+ * keep the tokens in memory and let the sheet open the Google Picker.
  */
 export function handleAuthSessionForGoogleDocs(session: Session | null): void {
   const pending = readPending();
@@ -276,15 +315,62 @@ export function handleAuthSessionForGoogleDocs(session: Session | null): void {
     setState({ busy: null, error: 'החיבור ל-Google לא הושלם. נסה שוב.' });
     return;
   }
+  if (pending.mode === 'pick') {
+    const access = session.provider_token;
+    if (!access) {
+      setState({ busy: null, error: 'החיבור ל-Google לא הושלם. נסה שוב.' });
+      return;
+    }
+    pickTokens = { refresh: refreshToken, access };
+    setState({ busy: null, error: null, pick: { stage: 'choose' } });
+    return;
+  }
+  sendConnect(refreshToken);
+}
+
+function sendConnect(refreshToken: string, docId?: string): void {
   setState({ busy: 'connecting', error: null });
-  void call<GdocsStatus>('connect', { refresh_token: refreshToken })
-    .then((status) => setState({ status, busy: null }))
+  const body: Record<string, unknown> = { refresh_token: refreshToken };
+  if (docId) body.doc_id = docId;
+  void call<GdocsStatus>('connect', body)
+    .then((status) => setState({ status, busy: null, pick: null }))
     .catch((err) => {
-      setState({ busy: null, error: errMsg(err) });
+      setState({ busy: null, error: errMsg(err), pick: null });
       // A status read may have been skipped while connecting — re-read it so
       // the sheet never sits on a spinner.
       void refreshGoogleDocsStatus();
     });
+}
+
+/** Open the Google Picker (after a 'pick' round-trip). Picking a doc moves to
+ *  the confirm step; closing the Picker leaves the user on the choose step. */
+export async function choosePickedDoc(): Promise<void> {
+  if (!pickTokens) {
+    setState({ pick: null, error: 'פג תוקף הבחירה — התחל שוב' });
+    return;
+  }
+  setState({ busy: 'picking', error: null });
+  try {
+    const doc = await openDocPicker(pickTokens.access);
+    setState({ busy: null, pick: doc ? { stage: 'confirm', doc } : { stage: 'choose' } });
+  } catch (err) {
+    setState({ busy: null, error: errMsg(err) });
+  }
+}
+
+/** The user confirmed: this doc becomes the backup (its content is replaced). */
+export function confirmPickedDoc(): void {
+  const pick = state.pick;
+  if (!pickTokens || !pick || pick.stage !== 'confirm') return;
+  const { refresh } = pickTokens;
+  pickTokens = null;
+  sendConnect(refresh, pick.doc.id);
+}
+
+/** Abandon the "choose an existing doc" flow — nothing was stored. */
+export function cancelPick(): void {
+  pickTokens = null;
+  setState({ pick: null, busy: null, error: null });
 }
 
 export async function disconnectGoogleDocs(): Promise<void> {

@@ -1,19 +1,27 @@
 // ============================================================================
 // GoogleDocsSheet — link the journal to a Google Doc (a live 1:1 backup).
-// Opened from the "יומן" header and from the "משתמש" screen.
+// Opened ONLY from the "יומן" header. The user chooses the target doc:
+// a new one (the app creates it) or an existing one (Google Picker), and can
+// switch it later. Picking an existing doc asks for an explicit confirmation,
+// because its current content is replaced by the journal.
 // ============================================================================
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  ArrowRightLeft,
   Check,
   ExternalLink,
+  FilePlus,
   FileText,
+  FolderOpen,
   Loader2,
   RefreshCw,
   ShieldCheck,
+  TriangleAlert,
   X,
   Zap,
 } from 'lucide-react';
-import { useGoogleDocs } from './gdocs';
+import { useGoogleDocs, type PickState } from './gdocs';
+import { pickerAvailable } from './picker';
 
 /** "לפני רגע" / "לפני 5 דק׳" / "לפני 3 שעות" / "27.11". */
 export function relativeTime(iso: string | null): string {
@@ -29,6 +37,13 @@ export function relativeTime(iso: string | null): string {
   return `${d.getDate()}.${d.getMonth() + 1}.${String(d.getFullYear()).slice(-2)}`;
 }
 
+const PRIMARY_BTN =
+  'w-full h-12 rounded-2xl bg-forest-700 hover:bg-forest-600 text-on-accent font-medium flex items-center justify-center gap-2 disabled:opacity-60 transition-colors';
+const SECONDARY_BTN =
+  'w-full h-12 rounded-2xl bg-surface-raised hover:bg-surface-border/60 text-ink-100 font-medium flex items-center justify-center gap-2 disabled:opacity-60 transition-colors';
+const QUIET_BTN =
+  'w-full text-center text-[12.5px] text-ink-300 hover:text-ink-100 disabled:opacity-50 py-2';
+
 export function GoogleDocsSheet({
   open,
   onClose,
@@ -36,16 +51,36 @@ export function GoogleDocsSheet({
   open: boolean;
   onClose: () => void;
 }) {
-  const { status, busy, error, connect, disconnect, syncNow } = useGoogleDocs();
+  const {
+    status,
+    busy,
+    error,
+    pick,
+    connect,
+    choosePickedDoc,
+    confirmPickedDoc,
+    cancelPick,
+    disconnect,
+    syncNow,
+    refresh,
+  } = useGoogleDocs();
+  // Connected user asked to point the backup at a different doc.
+  const [switching, setSwitching] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setSwitching(false);
+      return;
+    }
+    // Re-check every time the sheet opens — a status read from before the
+    // server was ready must never stick for the whole visit.
+    void refresh();
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prev;
     };
-  }, [open]);
+  }, [open, refresh]);
 
   if (!open) return null;
 
@@ -54,6 +89,183 @@ export function GoogleDocsSheet({
   // Server not configured for Google Docs yet → explain instead of offering a
   // button that would only fail after a whole OAuth round-trip.
   const unavailable = !connected && status?.available === false;
+
+  let body: React.ReactNode;
+  if (loading || busy === 'connecting') {
+    body = (
+      <div className="flex flex-col items-center gap-2 py-6 text-ink-300">
+        <Loader2 size={22} className="animate-spin" />
+        {busy === 'connecting' && (
+          <span className="text-[12.5px]">מחבר את הגיבוי…</span>
+        )}
+      </div>
+    );
+  } else if (pick) {
+    body = (
+      <PickFlow
+        pick={pick}
+        picking={busy === 'picking'}
+        onChoose={() => void choosePickedDoc()}
+        onConfirm={confirmPickedDoc}
+        onCancel={cancelPick}
+      />
+    );
+  } else if (unavailable) {
+    body = (
+      <div className="rounded-2xl border border-surface-border bg-surface-raised/40 px-4 py-4 text-center">
+        <div className="text-sm font-medium text-ink-100">בקרוב</div>
+        <p className="text-[12.5px] text-ink-300 mt-1 leading-snug">
+          הגיבוי ל-Google Docs עוד לא זמין. ברגע שיופעל, אפשר יהיה לחבר
+          אותו מכאן בלחיצה אחת.
+        </p>
+      </div>
+    );
+  } else if (connected && !switching) {
+    body = (
+      <>
+        <div className="rounded-2xl border border-forest-700/40 bg-forest-700/10 px-4 py-3.5 flex items-center gap-3">
+          <span className="w-8 h-8 rounded-full bg-forest-700 text-on-accent flex items-center justify-center shrink-0">
+            <Check size={16} strokeWidth={2.6} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-ink-100">מחובר ומסונכרן</div>
+            {status.docName && (
+              <div className="text-[12px] text-ink-100/90 truncate" title={status.docName}>
+                המסמך: {status.docName}
+              </div>
+            )}
+            <div className="text-[11.5px] text-ink-300">
+              {busy === 'syncing'
+                ? 'מסנכרן עכשיו…'
+                : status.lastSyncedAt
+                  ? `עודכן ${relativeTime(status.lastSyncedAt)}`
+                  : 'ממתין לסנכרון ראשון'}
+            </div>
+          </div>
+        </div>
+
+        {status.lastError && (
+          <p className="mt-2 text-[12px] text-red-400">{status.lastError}</p>
+        )}
+
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <a
+            href={status.docUrl ?? '#'}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-disabled={!status.docUrl}
+            className={`h-11 rounded-2xl bg-forest-700 text-on-accent text-sm font-medium flex items-center justify-center gap-2 hover:bg-forest-600 transition-colors ${
+              status.docUrl ? '' : 'pointer-events-none opacity-50'
+            }`}
+          >
+            <ExternalLink size={16} />
+            פתח את המסמך
+          </a>
+          <button
+            type="button"
+            onClick={() => void syncNow()}
+            disabled={busy !== null}
+            className="h-11 rounded-2xl bg-surface-raised text-ink-100 text-sm font-medium flex items-center justify-center gap-2 hover:bg-surface-border/60 disabled:opacity-60 transition-colors"
+          >
+            <RefreshCw size={16} className={busy === 'syncing' ? 'animate-spin' : ''} />
+            סנכרן עכשיו
+          </button>
+        </div>
+
+        <p className="mt-4 text-[11.5px] text-ink-300 leading-relaxed text-center">
+          המסמך מתעדכן אוטומטית אחרי כל שמירה. הוא שכפול של האפליקציה —
+          כתיבה ועריכה נעשות כאן, באפליקציה.
+        </p>
+
+        <div className="mt-3 flex items-center justify-center gap-6">
+          <button
+            type="button"
+            onClick={() => setSwitching(true)}
+            disabled={busy !== null}
+            className="text-[12.5px] text-ink-300 hover:text-ink-100 disabled:opacity-50 py-2 flex items-center gap-1.5"
+          >
+            <ArrowRightLeft size={14} />
+            החלף מסמך
+          </button>
+          <button
+            type="button"
+            onClick={() => void disconnect()}
+            disabled={busy !== null}
+            className="text-[12.5px] text-red-400 hover:text-red-300 disabled:opacity-50 py-2"
+          >
+            {busy === 'disconnecting' ? 'מנתק…' : 'נתק את הגיבוי'}
+          </button>
+        </div>
+      </>
+    );
+  } else {
+    body = (
+      <>
+        {switching ? (
+          <p className="text-[13px] text-ink-100 text-center mb-4 leading-snug">
+            לאיזה מסמך לגבות מעכשיו? המסמך הנוכחי יישאר בדרייב שלך, אבל
+            יפסיק להתעדכן.
+          </p>
+        ) : (
+          <ul className="space-y-2.5 mb-5">
+            <Benefit icon={<FileText size={16} />}>
+              כל מה שאי פעם כתבת — מסודר לפי שנים וחודשים, כמו ביומן
+            </Benefit>
+            <Benefit icon={<Zap size={16} />}>
+              מתעדכן אוטומטית — כל שינוי באפליקציה מופיע גם במסמך
+            </Benefit>
+            <Benefit icon={<ShieldCheck size={16} />}>
+              גישה רק למסמך של הגיבוי — לא לשאר הדרייב שלך
+            </Benefit>
+          </ul>
+        )}
+
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => void connect('new')}
+            disabled={busy !== null}
+            className={PRIMARY_BTN}
+          >
+            <FilePlus size={18} />
+            צור מסמך חדש
+          </button>
+          {pickerAvailable && (
+            <>
+              <button
+                type="button"
+                onClick={() => void connect('pick')}
+                disabled={busy !== null}
+                className={SECONDARY_BTN}
+              >
+                <FolderOpen size={18} />
+                בחר מסמך קיים
+              </button>
+              <p className="text-[11.5px] text-amber-500 text-center leading-snug">
+                במסמך קיים — מה שכתוב בו עכשיו יוחלף בתוכן היומן.
+              </p>
+            </>
+          )}
+        </div>
+
+        {switching && (
+          <button
+            type="button"
+            onClick={() => setSwitching(false)}
+            className={`${QUIET_BTN} mt-2`}
+          >
+            ביטול
+          </button>
+        )}
+
+        {status?.lastError && (
+          <p className="mt-2 text-[12px] text-amber-500 text-center">
+            {status.lastError}
+          </p>
+        )}
+      </>
+    );
+  }
 
   return (
     <div
@@ -90,128 +302,82 @@ export function GoogleDocsSheet({
             </p>
           </div>
 
-          {loading || (busy === 'connecting' && !connected) ? (
-            <div className="flex flex-col items-center gap-2 py-6 text-ink-300">
-              <Loader2 size={22} className="animate-spin" />
-              {busy === 'connecting' && (
-                <span className="text-[12.5px]">יוצר את המסמך בדרייב שלך…</span>
-              )}
-            </div>
-          ) : unavailable ? (
-            <div className="rounded-2xl border border-surface-border bg-surface-raised/40 px-4 py-4 text-center">
-              <div className="text-sm font-medium text-ink-100">בקרוב</div>
-              <p className="text-[12.5px] text-ink-300 mt-1 leading-snug">
-                הגיבוי ל-Google Docs עוד לא זמין. ברגע שיופעל, אפשר יהיה לחבר
-                אותו מכאן בלחיצה אחת.
-              </p>
-            </div>
-          ) : connected ? (
-            <>
-              <div className="rounded-2xl border border-forest-700/40 bg-forest-700/10 px-4 py-3.5 flex items-center gap-3">
-                <span className="w-8 h-8 rounded-full bg-forest-700 text-on-accent flex items-center justify-center shrink-0">
-                  <Check size={16} strokeWidth={2.6} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium text-ink-100">
-                    מחובר ומסונכרן
-                  </div>
-                  <div className="text-[11.5px] text-ink-300">
-                    {busy === 'syncing'
-                      ? 'מסנכרן עכשיו…'
-                      : status.lastSyncedAt
-                        ? `עודכן ${relativeTime(status.lastSyncedAt)}`
-                        : 'ממתין לסנכרון ראשון'}
-                  </div>
-                </div>
-              </div>
-
-              {status.lastError && (
-                <p className="mt-2 text-[12px] text-red-400">{status.lastError}</p>
-              )}
-
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <a
-                  href={status.docUrl ?? '#'}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-disabled={!status.docUrl}
-                  className={`h-11 rounded-2xl bg-forest-700 text-on-accent text-sm font-medium flex items-center justify-center gap-2 hover:bg-forest-600 transition-colors ${
-                    status.docUrl ? '' : 'pointer-events-none opacity-50'
-                  }`}
-                >
-                  <ExternalLink size={16} />
-                  פתח את המסמך
-                </a>
-                <button
-                  type="button"
-                  onClick={() => void syncNow()}
-                  disabled={busy !== null}
-                  className="h-11 rounded-2xl bg-surface-raised text-ink-100 text-sm font-medium flex items-center justify-center gap-2 hover:bg-surface-border/60 disabled:opacity-60 transition-colors"
-                >
-                  <RefreshCw size={16} className={busy === 'syncing' ? 'animate-spin' : ''} />
-                  סנכרן עכשיו
-                </button>
-              </div>
-
-              <p className="mt-4 text-[11.5px] text-ink-300 leading-relaxed text-center">
-                המסמך מתעדכן אוטומטית אחרי כל שמירה. הוא שכפול של האפליקציה —
-                כתיבה ועריכה נעשות כאן, באפליקציה.
-              </p>
-
-              <button
-                type="button"
-                onClick={() => void disconnect()}
-                disabled={busy !== null}
-                className="mt-3 w-full text-center text-[12.5px] text-red-400 hover:text-red-300 disabled:opacity-50 py-2"
-              >
-                {busy === 'disconnecting' ? 'מנתק…' : 'נתק את הגיבוי'}
-              </button>
-            </>
-          ) : (
-            <>
-              <ul className="space-y-2.5 mb-5">
-                <Benefit icon={<FileText size={16} />}>
-                  כל מה שאי פעם כתבת — מסודר לפי שנים וחודשים, כמו ביומן
-                </Benefit>
-                <Benefit icon={<Zap size={16} />}>
-                  מתעדכן אוטומטית — כל שינוי באפליקציה מופיע גם במסמך
-                </Benefit>
-                <Benefit icon={<ShieldCheck size={16} />}>
-                  גישה רק לקובץ שהאפליקציה יוצרת — לא לשאר הדרייב שלך
-                </Benefit>
-              </ul>
-
-              <button
-                type="button"
-                onClick={() => void connect()}
-                disabled={busy !== null}
-                className="w-full h-12 rounded-2xl bg-forest-700 hover:bg-forest-600 text-on-accent font-medium flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
-              >
-                {busy === 'connecting' ? (
-                  <>
-                    <Loader2 size={18} className="animate-spin" />
-                    מתחבר…
-                  </>
-                ) : (
-                  <>
-                    <GoogleG />
-                    חבר ל-Google Docs
-                  </>
-                )}
-              </button>
-              {status?.lastError && (
-                <p className="mt-2 text-[12px] text-amber-500 text-center">
-                  {status.lastError}
-                </p>
-              )}
-            </>
-          )}
+          {body}
 
           {error && (
             <p className="mt-2 text-[12px] text-red-400 text-center">{error}</p>
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** "Choose an existing doc": open the Picker, then confirm the overwrite. */
+function PickFlow({
+  pick,
+  picking,
+  onChoose,
+  onConfirm,
+  onCancel,
+}: {
+  pick: PickState;
+  picking: boolean;
+  onChoose: () => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  if (pick.stage === 'choose') {
+    return (
+      <div className="space-y-2">
+        <p className="text-[13px] text-ink-100 text-center mb-3 leading-snug">
+          עכשיו בחר מהדרייב את המסמך שאליו נגבה את היומן.
+        </p>
+        <button type="button" onClick={onChoose} disabled={picking} className={PRIMARY_BTN}>
+          {picking ? (
+            <>
+              <Loader2 size={18} className="animate-spin" />
+              פותח…
+            </>
+          ) : (
+            <>
+              <FolderOpen size={18} />
+              בחר מסמך מהדרייב
+            </>
+          )}
+        </button>
+        <button type="button" onClick={onCancel} disabled={picking} className={QUIET_BTN}>
+          ביטול
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3.5 flex items-start gap-3 mb-3">
+        <TriangleAlert size={18} className="text-amber-500 shrink-0 mt-0.5" />
+        <div className="min-w-0 text-[12.5px] text-ink-100 leading-snug">
+          <div className="font-semibold truncate" title={pick.doc.name}>
+            {pick.doc.name}
+          </div>
+          <p className="mt-1 text-ink-300">
+            כל מה שכתוב במסמך הזה עכשיו יימחק ויוחלף בתוכן היומן. מעכשיו הוא
+            יתעדכן אוטומטית.
+          </p>
+        </div>
+      </div>
+      <button type="button" onClick={onConfirm} disabled={picking} className={PRIMARY_BTN}>
+        <Check size={18} />
+        כן, גבה לתוך המסמך הזה
+      </button>
+      <button type="button" onClick={onChoose} disabled={picking} className={SECONDARY_BTN}>
+        {picking ? <Loader2 size={18} className="animate-spin" /> : <FolderOpen size={18} />}
+        בחר מסמך אחר
+      </button>
+      <button type="button" onClick={onCancel} disabled={picking} className={QUIET_BTN}>
+        ביטול
+      </button>
     </div>
   );
 }
@@ -237,18 +403,5 @@ export function DocsGlyph({ size = 56 }: { size?: number }) {
       <rect x="16" y="28" width="16" height="2.4" rx="1.2" fill="#fff" />
       <rect x="16" y="34" width="11" height="2.4" rx="1.2" fill="#fff" />
     </svg>
-  );
-}
-
-function GoogleG() {
-  return (
-    <span className="w-6 h-6 rounded-full bg-white flex items-center justify-center">
-      <svg width="14" height="14" viewBox="0 0 48 48" aria-hidden="true">
-        <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.7 13.2l7.9 6.1C12.5 13.6 17.8 9.5 24 9.5Z" />
-        <path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.6 5.9c4.4-4.1 7-10.1 7-17.6Z" />
-        <path fill="#FBBC05" d="M10.6 28.7A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.7l-7.9-6.1A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.8l8-6.1Z" />
-        <path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.2 0-11.5-4.1-13.4-9.8l-8 6.1C6.6 42.6 14.6 48 24 48Z" />
-      </svg>
-    </span>
   );
 }

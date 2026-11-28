@@ -1,9 +1,9 @@
 // ============================================================================
 // User screen — personal control center.
 // Compact top card (avatar + display name + quick action buttons), the
-// settings group (notifications — formerly the "פיצ'רים" tab — and the Google
-// Docs journal backup), privacy settings, directory of other active users,
-// legal links, and sign-out.
+// settings group (notifications — formerly the "פיצ'רים" tab), privacy
+// settings, directory of other active users, legal links, and sign-out.
+// (The Google Docs journal backup lives ONLY on the "יומן" screen.)
 // ============================================================================
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -36,12 +36,6 @@ import {
   fetchReminders,
   getCachedReminders,
 } from '../features/notifications/reminders';
-import { useGoogleDocs } from '../features/journal/gdocs';
-import {
-  DocsGlyph,
-  GoogleDocsSheet,
-  relativeTime,
-} from '../features/journal/GoogleDocsSheet';
 
 export function User() {
   const { user, signOut } = useAuth();
@@ -52,14 +46,6 @@ export function User() {
   const [ticketOpen, setTicketOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
-  const [docsOpen, setDocsOpen] = useState(false);
-  // Back from the "connect Google Docs" OAuth round-trip → show its outcome.
-  const { sheetRequested, consumeSheetRequest } = useGoogleDocs();
-  useEffect(() => {
-    if (!sheetRequested) return;
-    consumeSheetRequest();
-    setDocsOpen(true);
-  }, [sheetRequested, consumeSheetRequest]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { canInstall, installed, isIOS, promptInstall } = useInstallPrompt();
 
@@ -200,9 +186,9 @@ export function User() {
       </div>
 
       {/* Settings group — phone notifications (their full settings live on
-          /user/notifications) + the Google Docs journal backup. Each row shows
-          its live status so the user sees at a glance what's on. */}
-      <SettingsGroup onOpenDocs={() => setDocsOpen(true)} />
+          /user/notifications). The row shows its live status so the user sees
+          at a glance what's on. */}
+      <SettingsGroup />
 
       {/* Thin habits-privacy row (vision is always private, so not shown) */}
       <PrivacyInline />
@@ -242,7 +228,6 @@ export function User() {
 
       <EditDetailsSheet open={editOpen} onClose={() => setEditOpen(false)} />
       <TicketSheet open={ticketOpen} onClose={() => setTicketOpen(false)} />
-      <GoogleDocsSheet open={docsOpen} onClose={() => setDocsOpen(false)} />
       <InstallSheet
         open={installOpen}
         isIOS={isIOS}
@@ -253,12 +238,11 @@ export function User() {
   );
 }
 
-function SettingsGroup({ onOpenDocs }: { onOpenDocs: () => void }) {
+function SettingsGroup() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const uid = user?.id ?? null;
   const notifOn = useFeatureActive('notifications');
-  const gdocs = useGoogleDocs();
 
   // How many reminders are switched on — painted from the session cache, then
   // revalidated, so the subtitle is meaningful ("3 תזכורות פעילות").
@@ -288,17 +272,6 @@ function SettingsGroup({ onOpenDocs }: { onOpenDocs: () => void }) {
           ? 'תזכורת אחת פעילה'
           : `${activeReminders} תזכורות פעילות`;
 
-  const docsConnected = gdocs.status?.connected === true;
-  const docsSubtitle = docsConnected
-    ? gdocs.status?.lastError
-      ? gdocs.status.lastError
-      : gdocs.status?.lastSyncedAt
-        ? `מגובה · עודכן ${relativeTime(gdocs.status.lastSyncedAt)}`
-        : 'מחובר'
-    : gdocs.status?.available === false
-      ? 'בקרוב'
-      : 'עותק חי של כל היומן במסמך בדרייב שלך';
-
   return (
     <div className="bg-surface-card rounded-2xl overflow-hidden">
       <SettingRow
@@ -311,18 +284,6 @@ function SettingsGroup({ onOpenDocs }: { onOpenDocs: () => void }) {
         label="התראות לטלפון"
         subtitle={notifSubtitle}
         on={notifOn}
-      />
-      <Divider />
-      <SettingRow
-        onClick={onOpenDocs}
-        icon={
-          <span className="w-9 h-9 rounded-xl bg-[#4285F4]/12 flex items-center justify-center">
-            <DocsGlyph size={20} />
-          </span>
-        }
-        label="גיבוי יומן ל-Google Docs"
-        subtitle={docsSubtitle}
-        on={docsConnected}
       />
     </div>
   );

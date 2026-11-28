@@ -123,10 +123,16 @@
   - לפני הרצה: לוודא שהמיגרציה idempotent. אחרי: לאמת (למשל שהטבלה קיימת) ולדווח. **מיגרציה הרסנית** (מחיקת טבלה/עמודה/נתונים) — רק באישור מפורש.
 
 ### משימות הגדרה פתוחות (לעדכן כשנסגרות)
-- [ ] להריץ ב‑Supabase את `supabase/migrations/0055_google_docs_links.sql` (גיבוי היומן ל‑Google Docs).
-- [ ] Google Cloud (אותו OAuth client של ההתחברות): להפעיל Google Drive API, להוסיף את ה‑scope `drive.file` למסך ההסכמה, ולהעביר את האפליקציה ל‑Production.
-- [ ] Vercel: להוסיף `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` ולעשות Redeploy.
-- [ ] בדיקה אמיתית של חיבור הגיבוי מקצה לקצה (חיבור, יצירת מסמך, עדכון אחרי שמירה).
+- [x] להריץ ב‑Supabase את `0055_google_docs_links.sql` (28.11.2026).
+- [x] להריץ ב‑Supabase את `0056_google_docs_links_grants.sql` (28.11.2026).
+- [x] Google Cloud: Drive API מופעל, scope `drive.file` במסך ההסכמה, קישורי בית/פרטיות/תנאים במיתוג, האפליקציה ב‑Production (28.11.2026).
+- [x] Vercel: `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` (Production) + Redeploy (28.11.2026).
+- [ ] **נדחה (החלטת בעל האפליקציה, 28.11.2026 — כרגע רק "מסמך חדש"):** מפתח API מוגבל ל‑Picker (Picker API + `https://project-self-mastery.vercel.app/*`) ב‑Google Cloud, ו‑`VITE_GOOGLE_PICKER_API_KEY` ב‑Vercel + Redeploy. Google Picker API כבר מופעל. בלי המפתח הכפתור "בחר מסמך קיים" מוסתר.
+- [ ] בדיקה אמיתית של חיבור הגיבוי מקצה לקצה (מסמך חדש + מסמך קיים, עדכון אחרי שמירה).
+- [ ] קטן: דפי `/privacy` ו‑`/terms` נגישים רק אחרי התחברות — גוגל מעדיפה שיהיו פומביים.
+
+### החלטות גישה (28.11.2026)
+- **האפליקציה סגורה למשתמשים חדשים:** ב‑Supabase → Authentication → "Allow new users to sign up" **כבוי**. המשתמשים הקיימים (6) נכנסים כרגיל. האפליקציה ב‑Google במצב Production (נדרש כדי שגיבוי ה‑Docs לא יתנתק כל 7 ימים) — הסגירה נעשית ב‑Supabase, לא בגוגל. להוסיף משתמש חדש = להדליק את המתג לרגע ולכבות.
 
 ---
 
@@ -321,16 +327,21 @@
 - **דסקטופ:** `max-w-3xl`, כרטיסים בגריד של 2 עמודות (חזון חודשי ברוחב מלא).
 
 ### גיבוי ל‑Google Docs (שכפול 1:1)
-- המשתמש מחבר את היומן **למסמך Google Docs אחד בדרייב שלו**; המסמך משקף את מסך היומן (אותו מבנה שנה → חודש → רשומה, כולל הדגשות/רשימות/שאלות מנחות). **חד‑כיווני:** עורכים באפליקציה; שינויים במסמך נדרסים בסנכרון הבא (כתוב בראש המסמך).
-- **חיבור (`gdocs.ts`):** OAuth חוזר דרך Supabase עם scope **`drive.file` בלבד** (גישה רק לקבצים שהאפליקציה יצרה) + `access_type=offline, prompt=consent` + `login_hint` (האימייל של המשתמש, כדי שלא יוחלף חשבון). `provider_refresh_token` נתפס ב‑`useAuth` (`handleAuthSessionForGoogleDocs`) ונשלח לשרת.
-  - **`redirectTo` = ה‑origin בלבד** (אותה כתובת של הלוגין הרגיל — בטוח ב‑allow‑list של Supabase). המסך שממנו התחילו נשמר ב‑sessionStorage (`gdocs:connect-pending` = `{uid, returnTo, at}`, תוקף 15 דק'), ו‑`useGoogleDocsReturn` (ב‑Layout) מחזיר לשם; המסך (יומן/משתמש) פותח את הגיליון דרך `sheetRequested`.
+- **נמצא רק במסך "יומן"** (כפתור בסרגל העליון) — **לא** במסך "משתמש" ולא בשום מסך אחר (החלטת בעל האפליקציה, 28.11.2026).
+- המשתמש מחבר את היומן **למסמך Google Docs אחד שהוא בוחר**: **"צור מסמך חדש"** (השרת יוצר) או **"בחר מסמך קיים"** (Google Picker). אפשר **"להחליף מסמך"** אחר כך. המסמך משקף את מסך היומן (אותו מבנה שנה → חודש → רשומה, כולל הדגשות/רשימות/שאלות מנחות). **חד‑כיווני:** עורכים באפליקציה; שינויים במסמך נדרסים בסנכרון הבא (כתוב בראש המסמך).
+  - **מסמך קיים = התוכן שלו מוחלף ביומן.** לכן אחרי הבחירה יש **שלב אישור מפורש** עם אזהרה ושם המסמך; רק אחרי "כן" נשמר החיבור.
+- **חיבור (`gdocs.ts`):** OAuth חוזר דרך Supabase עם scope **`drive.file` בלבד** (גישה רק לקבצים שהאפליקציה יצרה או שהמשתמש בחר ב‑Picker) + `access_type=offline, prompt=consent` + `login_hint` (האימייל של המשתמש, כדי שלא יוחלף חשבון). `provider_refresh_token` נתפס ב‑`useAuth` (`handleAuthSessionForGoogleDocs`).
+  - **`redirectTo` = ה‑origin בלבד** (אותה כתובת של הלוגין הרגיל — בטוח ב‑allow‑list של Supabase). המסך שממנו התחילו נשמר ב‑sessionStorage (`gdocs:connect-pending` = `{uid, returnTo, at, mode}`, תוקף 15 דק'), ו‑`useGoogleDocsReturn` (ב‑Layout) מחזיר לשם; מסך היומן פותח את הגיליון דרך `sheetRequested`.
+  - `mode:'new'` → ה‑refresh token נשלח לשרת מיד (`connect` בלי `doc_id` → מסמך חדש).
+  - `mode:'pick'` → הטוקנים נשמרים **בזיכרון בלבד**; הגיליון מציג "בחר מסמך מהדרייב" → **Google Picker** (`picker.ts`, עם `provider_token`) → אישור → `connect` עם `doc_id`. ביטול = שום דבר לא נשמר.
   - חזר משתמש אחר מזה שהתחיל → **לא מחברים** ומציגים הודעה.
-  - השרת לא מוגדר (env חסר) → `status` מחזיר `available:false` וה‑UI מציג "בקרוב" במקום כפתור חיבור.
-- **שרת (`api/gdocs.ts`, Vercel):** פעולות `status`/`connect`/`sync`/`disconnect`. ה‑sync מרנדר את **כל** היומן ל‑HTML (RTL) ומחליף את תוכן המסמך דרך Drive import (HTML→Doc). מסמך שנמחק/הועבר לאשפה נוצר מחדש. הרשאה שבוטלה בגוגל → הקישור נמחק וה‑UI מציע לחבר מחדש. **פורט של `timeline.ts` נמצא בקובץ — לשמור סנכרון.**
+  - השרת לא מוגדר (אין API בכלל) → "בקרוב". **שגיאת שרת אחרת → הודעת שגיאה (לא "בקרוב")**, והגיליון בודק סטטוס מחדש בכל פתיחה.
+- **Google Picker (`picker.ts`):** טוען `apis.google.com/js/api.js`, מציג רק Google Docs, `setAppId` = מספר הפרויקט ב‑Google Cloud (`750870513917`) — זה מה שנותן גישה (drive.file) לקובץ שנבחר. צריך **`VITE_GOOGLE_PICKER_API_KEY`** (מפתח API לדפדפן, מוגבל ל‑Picker API ולכתובת האתר) + **Google Picker API מופעל**. בלי המפתח — הכפתור "בחר מסמך קיים" פשוט מוסתר.
+- **שרת (`api/gdocs.ts`, Vercel):** פעולות `status`/`connect`/`sync`/`disconnect`. `connect` עם `doc_id` בודק שהמסמך קיים, לא באשפה, ובאמת Google Doc. ה‑sync מרנדר את **כל** היומן ל‑HTML (RTL) ומחליף את תוכן המסמך דרך Drive import (HTML→Doc), ושומר גם את שם המסמך (`doc_name`). מסמך שנמחק/הועבר לאשפה נוצר מחדש. הרשאה שבוטלה בגוגל → הקישור נמחק וה‑UI מציע לחבר מחדש. **פורט של `timeline.ts` נמצא בקובץ — לשמור סנכרון.**
 - **טריגר סנכרון:** כל כתיבה מוצלחת ב‑`vision/mutations.ts` קוראת ל‑`requestGoogleDocsSync()` (debounce 6 שניות; flush ב‑`pagehide`/מעבר לרקע). no-op למשתמשים לא מחוברים.
-- **טבלה:** `google_docs_links` (מיגרציה `0055`) — RLS מופעל **בלי policies** + revoke: אף לקוח לא יכול לקרוא את ה‑refresh token מה‑DB; רק ה‑service role ניגש. (הטוקן עובר בדפדפן פעם אחת — בחזרה מה‑OAuth, כמו כל provider token של Supabase.)
+- **טבלה:** `google_docs_links` (מיגרציות `0055` + `0056`) — RLS מופעל **בלי policies** + revoke מ‑anon/authenticated: אף לקוח לא יכול לקרוא את ה‑refresh token מה‑DB; רק ה‑service role ניגש. **`0056` נותנת ל‑service_role הרשאות במפורש** — בפרויקט הזה טבלה חדשה לא מקבלת אותן אוטומטית (בלי זה: שגיאה 42501 והאפליקציה הציגה "בקרוב"). **כל טבלה חדשה שהשרת צריך — להוסיף `grant ... to service_role`.**
 - **שגיאות Google** מתורגמות להודעה ברורה (`driveError`): Drive API לא מופעל / חסרה הרשאה / Google לא זמין. כשל ביצירת המסמך הראשון לא מבטל את החיבור — נשמר `last_error` והסנכרון הבא מנסה שוב.
-- **env בשרת:** `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (אותו OAuth client של ספק Google ב‑Supabase). ב‑Google Cloud: להפעיל Drive API ולהוסיף את ה‑scope למסך ההסכמה.
+- **env בשרת:** `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (אותו OAuth client של ספק Google ב‑Supabase; ל‑client יש 2 סודות פעילים — אחד של Supabase ואחד של Vercel). **env בדפדפן:** `VITE_GOOGLE_PICKER_API_KEY`. ב‑Google Cloud: Drive API + Picker API מופעלים, scope `drive.file` במסך ההסכמה, האפליקציה ב‑Production.
 
 ---
 
@@ -346,7 +357,7 @@
 - **שלח פידבק / בקש תמיכה:** פותח גיליון (sheet) שיוצר "טיקט" שנשמר ל‑Supabase. בעל האפליקציה רואה ועונה דרך הניהול/אימייל.
 - **קבוצת הגדרות (מתחת לכרטיס הפרופיל):** שורות עם סטטוס חי ("פעיל/כבוי" + תת‑כותרת):
   - **התראות לטלפון** → `/user/notifications` (מסך ההגדרות המלא שהיה ב"פיצ'רים"; ה‑route נשאר כתובת אמיתית כי אישור הרשאת OS יכול לרענן את הדף). תת‑כותרת: מספר התזכורות הפעילות.
-  - **גיבוי יומן ל‑Google Docs** → פותח את `GoogleDocsSheet` (אותו גיליון כמו במסך היומן).
+  - (גיבוי היומן ל‑Google Docs **לא** כאן — רק במסך "יומן".)
 - **קישורים משפטיים:** מדיניות פרטיות (`/privacy`) ותנאי שימוש (`/terms`) — דפים נפרדים תחת ה‑Layout.
 - **התנתקות (sign out).**
 

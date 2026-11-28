@@ -4,6 +4,8 @@
 interface ImportMetaEnv {
   readonly VITE_SUPABASE_URL: string;
   readonly VITE_SUPABASE_ANON_KEY: string;
+  /** Google Picker browser API key (optional — see features/journal/picker.ts). */
+  readonly VITE_GOOGLE_PICKER_API_KEY?: string;
 }
 
 interface ImportMeta {
