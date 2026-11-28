@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   ChevronRight,
@@ -74,20 +74,22 @@ import {
   computeDataMetrics,
   type DataRange,
 } from '../features/habits/dataWidgets';
-import { HabitsDesktop } from '../features/habits/HabitsDesktop';
 import { useVisionLayoutPref } from '../features/vision/useVisionLayoutPref';
 import { TreeCard, YoungTree } from '../features/tree/TreeCard';
 import { Emoji } from '../components/Emoji';
 import { CompassLoader } from '../components/CompassLoader';
 import { useCurrentProfile } from '../features/admin/ProfileContext';
 
-type ViewMode = 'week' | 'month' | 'data';
+// 'year' exists only on the desktop (the period toggle there); 'data' only on
+// the phone (the desktop always shows the data column).
+type ViewMode = 'week' | 'month' | 'year' | 'data';
 
 export function Habits() {
   const { user } = useAuth();
   const { profile, loading: profileLoading } = useCurrentProfile();
   // Wide screens in "מחשב" mode get the one-screen desktop dashboard
-  // (HabitsDesktop); phones — and "נייד" mode — keep the layout below as is.
+  // (the phone pieces arranged in two columns); phones and "נייד" mode keep
+  // the stacked phone layout.
   const { mode: layoutMode } = useVisionLayoutPref();
   const isDesktop = layoutMode === 'desktop';
   const today = useMemo(() => new Date(), []);
@@ -252,195 +254,164 @@ export function Habits() {
     return null;
   }, [data.status, todaySlots]);
 
-  return (
-    <section className="text-ink-100">
+  // ── Pieces of the screen. The phone stacks them; the desktop places the
+  //    very same pieces in side-by-side columns, so both look alike. ───────
+  const treeProps = {
+    totalScore,
+    v1Total: data.combined?.v1Total ?? 0,
+    v2Total: data.combined?.v2.totalV2 ?? 0,
+    userId: user?.id ?? '',
+    scoreAnim,
+    ready: treeReady,
+  };
+
+  // Desktop: ONE period toggle (שבועי / חודשי / שנתי) drives both the habits
+  // and the data column, so there is no separate "data" view; the phone has
+  // no year view. A leftover choice from the other layout falls back to week.
+  const habitsView: ViewMode = isDesktop
+    ? viewMode === 'data' ? 'week' : viewMode
+    : viewMode === 'year' ? 'week' : viewMode;
+  const desktopRange: DataRange =
+    habitsView === 'month' ? '30d' : habitsView === 'year' ? '365d' : '7d';
+
+  // Desktop: the habit list's free height (below the trees + toolbar). The
+  // list sizes its square cells from it so every habit fits on screen.
+  const habitsScrollRef = useRef<HTMLDivElement>(null);
+  const habitsAreaH = useElementHeight(habitsScrollRef, isDesktop);
+
+  // Data range nav — same NavBar shape (chevrons + centered label). Right
+  // arrow widens the range, left arrow narrows it; disabled at the endpoints.
+  const dataOrder: DataRange[] = ['7d', '30d', '365d'];
+  const dataIdx = dataOrder.indexOf(dataRange);
+  const canWiden = dataIdx < dataOrder.length - 1;
+  const canNarrow = dataIdx > 0;
+  const dataNav = (
+    <NavBar
+      onPrev={() => canWiden && setDataRange(dataOrder[dataIdx + 1])}
+      onNext={() => canNarrow && setDataRange(dataOrder[dataIdx - 1])}
+      canPrev={canWiden}
+      canNext={canNarrow}
+      mainLabel={DATA_RANGE_LABEL[dataRange]}
+      subLabel={`${DATA_RANGE_DAYS[dataRange]} ימים`}
+      prevAriaLabel="טווח רחב יותר"
+      nextAriaLabel="טווח צר יותר"
+    />
+  );
+
+  /* Action row: + הרגל | view toggle | period nav.
+     In RTL the DOM order maps right→left, so the + button is rightmost
+     and the nav box flexes to fill the leftmost space.
+
+     Fixed height + items-center: button sizes stay identical across
+     week / month / data views regardless of how long the NavBar's
+     inner label happens to be. Without this, a longer subLabel can
+     push NavBar to wrap and items-stretch then resizes every sibling. */
+  const viewBtn = (mode: ViewMode, label: string, title: string, icon: React.ReactNode) => (
+    <button
+      type="button"
+      onClick={() => setViewMode(mode)}
+      className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors ${
+        habitsView === mode
+          ? 'bg-forest-700 text-on-accent'
+          : 'text-ink-300 hover:text-ink-100'
+      }`}
+      aria-label={label}
+      title={title}
+    >
+      {icon}
+    </button>
+  );
+  const toolbar = (
+    <div className={`${isDesktop ? 'mb-2.5' : 'mb-4'} flex items-center gap-1.5 sm:gap-2 h-12 shrink-0`}>
+      <button
+        type="button"
+        onClick={() => nextEmptySlot && setPickerSlot(nextEmptySlot)}
+        disabled={!nextEmptySlot}
+        className="shrink-0 h-full rounded-2xl border border-surface-border bg-surface-card px-2.5 min-[379px]:px-4 flex items-center gap-1.5 min-[379px]:gap-2 text-ink-100 hover:bg-surface-raised transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        aria-label="הוסף הרגל"
+        title="הוסף הרגל"
+      >
+        <span className="w-6 h-6 rounded-full border-2 border-current flex items-center justify-center shrink-0">
+          <Plus size={14} strokeWidth={3} />
+        </span>
+        {/* "הרגל" label hidden below 379px so the NavBar period selector
+            has enough room for its date label at narrow phones. At
+            379px+ both icon and label appear together. The + icon
+            alone is recognised as "add"; aria-label/title keep the
+            action discoverable to screen readers and tooltips. */}
+        <span className="hidden min-[379px]:inline text-base font-medium">הרגל</span>
+      </button>
+
       {isDesktop ? (
-        <HabitsDesktop
-          tree={{
-            totalScore,
-            v1Total: data.combined?.v1Total ?? 0,
-            v2Total: data.combined?.v2.totalV2 ?? 0,
-            userId: user?.id ?? '',
-            scoreAnim,
-            ready: treeReady,
-          }}
-          status={data.status}
-          error={data.error}
-          // The desktop always shows the data column, so it has no "data"
-          // view of its own — a leftover 'data' choice falls back to week.
-          view={viewMode === 'month' ? 'month' : 'week'}
-          onViewChange={setViewMode}
-          today={today}
-          weekDays={weekRange.days}
-          monthDays={monthRange.days}
-          weekNav={{
-            mainLabel: relativeWeekLabel(weekAnchor, today),
-            subLabel: formatRangeShort(weekRange),
-            onPrev: () => setWeekAnchor(addWeeks(weekAnchor, -1)),
-            onNext: () => canGoNextWeek && setWeekAnchor(addWeeks(weekAnchor, 1)),
-            canNext: canGoNextWeek,
-            prevAriaLabel: 'שבוע קודם',
-            nextAriaLabel: 'שבוע הבא',
-          }}
-          monthNav={{
-            mainLabel: relativeMonthLabel(monthAnchor, today),
-            subLabel: formatMonthLong(monthAnchor),
-            onPrev: () => setMonthAnchor(addMonths(monthAnchor, -1)),
-            onNext: () => canGoNextMonth && setMonthAnchor(addMonths(monthAnchor, 1)),
-            canNext: canGoNextMonth,
-            prevAriaLabel: 'חודש קודם',
-            nextAriaLabel: 'חודש הבא',
-          }}
-          weekSlots={weekSlots}
-          todaySlots={todaySlots}
-          stats={data.stats}
-          combined={data.combined}
-          scoreAdjustment={profile?.score_adjustment ?? 0}
-          treesPlanted={profile?.trees_planted ?? 0}
-          dataRange={dataRange}
-          onDataRangeChange={setDataRange}
-          canAddHabit={!!nextEmptySlot}
-          onAddHabit={() => nextEmptySlot && setPickerSlot(nextEmptySlot)}
-          onShowDetail={setDetailHabit}
-          onMarkCell={handleCellClick}
-          onReorder={data.reorderHabits}
-          onOpenArchive={() => setArchiveOpen(true)}
-          onArchiveHabit={data.archiveHabit}
-          getNote={cellNotes.getNote}
-          onLongPressCell={(habit, date) => setNoteTarget({ habit, date })}
-          mutationError={mutationError}
-        />
-      ) : (
-      <>
-      {/* Digital tree — score drives growth; watered on every V */}
-      <TreeCard
-        totalScore={totalScore}
-        v1Total={data.combined?.v1Total ?? 0}
-        v2Total={data.combined?.v2.totalV2 ?? 0}
-        userId={user?.id ?? ''}
-        scoreAnim={scoreAnim}
-        ready={treeReady}
-      />
-
-      {/* Action row: + הרגל | view toggle | archive | period nav.
-          In RTL the DOM order maps right→left, so the + button is rightmost
-          and the nav box flexes to fill the leftmost space.
-
-          Fixed height + items-center: button sizes stay identical across
-          week / month / data views regardless of how long the NavBar's
-          inner label happens to be. Without this, a longer subLabel can
-          push NavBar to wrap and items-stretch then resizes every sibling. */}
-      <div className="mb-4 flex items-center gap-1.5 sm:gap-2 h-12">
-        <button
-          type="button"
-          onClick={() => nextEmptySlot && setPickerSlot(nextEmptySlot)}
-          disabled={!nextEmptySlot}
-          className="shrink-0 h-full rounded-2xl border border-surface-border bg-surface-card px-2.5 min-[379px]:px-4 flex items-center gap-1.5 min-[379px]:gap-2 text-ink-100 hover:bg-surface-raised transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-          aria-label="הוסף הרגל"
-          title="הוסף הרגל"
+        // Desktop: the one period toggle — it switches the habits view AND
+        // the data column's range together.
+        <div
+          role="radiogroup"
+          aria-label="תקופה"
+          className="shrink-0 h-full flex items-center gap-0.5 bg-surface-card border border-surface-border rounded-2xl p-0.5"
         >
-          <span className="w-6 h-6 rounded-full border-2 border-current flex items-center justify-center shrink-0">
-            <Plus size={14} strokeWidth={3} />
-          </span>
-          {/* "הרגל" label hidden below 379px so the NavBar period selector
-              has enough room for its date label at narrow phones. At
-              379px+ both icon and label appear together. The + icon
-              alone is recognised as "add"; aria-label/title keep the
-              action discoverable to screen readers and tooltips. */}
-          <span className="hidden min-[379px]:inline text-base font-medium">הרגל</span>
-        </button>
-
-        {/* View toggle (icons evoke the layout: rows for week, grid for month) */}
-        <div className="shrink-0 h-full flex items-center bg-surface-card border border-surface-border rounded-2xl p-0.5">
-          <button
-            type="button"
-            onClick={() => setViewMode('week')}
-            className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors ${
-              viewMode === 'week'
-                ? 'bg-forest-700 text-on-accent'
-                : 'text-ink-300 hover:text-ink-100'
-            }`}
-            aria-label="תצוגה שבועית"
-            title="שבועי"
-          >
-            <Rows3 size={18} strokeWidth={1.9} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('month')}
-            className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors ${
-              viewMode === 'month'
-                ? 'bg-forest-700 text-on-accent'
-                : 'text-ink-300 hover:text-ink-100'
-            }`}
-            aria-label="תצוגה חודשית"
-            title="חודשי"
-          >
-            <LayoutGrid size={18} strokeWidth={1.9} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('data')}
-            className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors ${
-              viewMode === 'data'
-                ? 'bg-forest-700 text-on-accent'
-                : 'text-ink-300 hover:text-ink-100'
-            }`}
-            aria-label="תצוגת נתונים"
-            title="נתונים"
-          >
-            <BarChart3 size={18} strokeWidth={1.9} />
-          </button>
+          {(['week', 'month', 'year'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              role="radio"
+              aria-checked={habitsView === m}
+              onClick={() => setViewMode(m)}
+              className={`h-full px-3.5 rounded-xl text-[13px] font-medium transition-colors ${
+                habitsView === m
+                  ? 'bg-forest-700 text-on-accent'
+                  : 'text-ink-300 hover:text-ink-100'
+              }`}
+            >
+              {m === 'week' ? 'שבועי' : m === 'month' ? 'חודשי' : 'שנתי'}
+            </button>
+          ))}
         </div>
+      ) : (
+        /* View toggle (icons evoke the layout: rows for week, grid for month) */
+        <div className="shrink-0 h-full flex items-center bg-surface-card border border-surface-border rounded-2xl p-0.5">
+          {viewBtn('week', 'תצוגה שבועית', 'שבועי', <Rows3 size={18} strokeWidth={1.9} />)}
+          {viewBtn('month', 'תצוגה חודשית', 'חודשי', <LayoutGrid size={18} strokeWidth={1.9} />)}
+          {viewBtn('data', 'תצוגת נתונים', 'נתונים', <BarChart3 size={18} strokeWidth={1.9} />)}
+        </div>
+      )}
 
-        {viewMode === 'week' && (
-          <NavBar
-            onPrev={() => setWeekAnchor(addWeeks(weekAnchor, -1))}
-            onNext={() => canGoNextWeek && setWeekAnchor(addWeeks(weekAnchor, 1))}
-            canNext={canGoNextWeek}
-            mainLabel={relativeWeekLabel(weekAnchor, today)}
-            subLabel={formatRangeShort(weekRange)}
-            prevAriaLabel="שבוע קודם"
-            nextAriaLabel="שבוע הבא"
-          />
-        )}
-        {viewMode === 'month' && (
-          <NavBar
-            onPrev={() => setMonthAnchor(addMonths(monthAnchor, -1))}
-            onNext={() =>
-              canGoNextMonth && setMonthAnchor(addMonths(monthAnchor, 1))
-            }
-            canNext={canGoNextMonth}
-            mainLabel={relativeMonthLabel(monthAnchor, today)}
-            subLabel={formatMonthLong(monthAnchor)}
-            prevAriaLabel="חודש קודם"
-            nextAriaLabel="חודש הבא"
-          />
-        )}
-        {viewMode === 'data' && (() => {
-          // Reuse the NavBar shape (chevrons + centered label) so the toolbar
-          // height stays stable across modes. Right arrow widens the range,
-          // left arrow narrows it. Disabled at the endpoints.
-          const order: DataRange[] = ['7d', '30d', '365d'];
-          const idx = order.indexOf(dataRange);
-          const canWiden = idx < order.length - 1;
-          const canNarrow = idx > 0;
-          return (
-            <NavBar
-              onPrev={() => canWiden && setDataRange(order[idx + 1])}
-              onNext={() => canNarrow && setDataRange(order[idx - 1])}
-              canPrev={canWiden}
-              canNext={canNarrow}
-              mainLabel={DATA_RANGE_LABEL[dataRange]}
-              subLabel={`${DATA_RANGE_DAYS[dataRange]} ימים`}
-              prevAriaLabel="טווח רחב יותר"
-              nextAriaLabel="טווח צר יותר"
-            />
-          );
-        })()}
-      </div>
+      {habitsView === 'week' && (
+        <NavBar
+          onPrev={() => setWeekAnchor(addWeeks(weekAnchor, -1))}
+          onNext={() => canGoNextWeek && setWeekAnchor(addWeeks(weekAnchor, 1))}
+          canNext={canGoNextWeek}
+          mainLabel={relativeWeekLabel(weekAnchor, today)}
+          subLabel={formatRangeShort(weekRange)}
+          prevAriaLabel="שבוע קודם"
+          nextAriaLabel="שבוע הבא"
+        />
+      )}
+      {habitsView === 'month' && (
+        <NavBar
+          onPrev={() => setMonthAnchor(addMonths(monthAnchor, -1))}
+          onNext={() =>
+            canGoNextMonth && setMonthAnchor(addMonths(monthAnchor, 1))
+          }
+          canNext={canGoNextMonth}
+          mainLabel={relativeMonthLabel(monthAnchor, today)}
+          subLabel={formatMonthLong(monthAnchor)}
+          prevAriaLabel="חודש קודם"
+          nextAriaLabel="חודש הבא"
+        />
+      )}
+      {habitsView === 'year' && (
+        <div className="flex-1 min-w-0 h-full rounded-2xl border border-surface-border bg-surface-card flex flex-col items-center justify-center leading-tight">
+          <div className="text-sm font-semibold">השנה</div>
+          <div className="text-[10px] text-ink-300 mt-0.5">12 חודשים אחרונים</div>
+        </div>
+      )}
+      {habitsView === 'data' && dataNav}
+    </div>
+  );
 
-      {/* Body */}
+  const statusBlock = (
+    <>
       {data.status === 'error' && (
         <div className="rounded-xl border border-red-500/30 bg-red-500/10 text-red-400 light:text-red-700 text-sm px-4 py-3">
           שגיאה: {data.error}
@@ -451,52 +422,122 @@ export function Habits() {
           <CompassLoader size="md" />
         </div>
       )}
-      {data.status === 'ready' && viewMode === 'week' && (
-        <HabitsList
-          slots={weekSlots}
-          days={weekRange.days}
-          today={today}
-          stats={data.stats}
-          pointsByHabit={data.combined?.flooredPointsByHabit ?? null}
-          onShowDetail={setDetailHabit}
-          onMarkCell={handleCellClick}
-          onReorder={data.reorderHabits}
-          onOpenArchive={() => setArchiveOpen(true)}
-          onArchiveHabit={data.archiveHabit}
-          getNote={cellNotes.getNote}
-          onLongPressCell={(habit, date) => setNoteTarget({ habit, date })}
-        />
-      )}
-      {data.status === 'ready' && viewMode === 'data' && (
-        <DataView
-          slots={todaySlots}
-          stats={data.stats}
-          combined={data.combined}
-          range={dataRange}
-          today={today}
-          onShowDetail={setDetailHabit}
-        />
-      )}
-      {data.status === 'ready' && viewMode === 'month' && (
-        <MonthHeatmap
-          slots={todaySlots}
-          days={monthRange.days}
-          today={today}
-          stats={data.stats}
-          onShowDetail={setDetailHabit}
-          onMarkCell={handleCellClick}
-          onReorder={data.reorderHabits}
-          loading={false}
-          error={null}
-        />
-      )}
+    </>
+  );
 
-      {mutationError && (
-        <div className="mt-3 rounded-xl border border-red-500/30 bg-red-500/10 text-red-400 light:text-red-700 text-sm px-4 py-2">
-          {mutationError}
+  const habitsBody =
+    data.status !== 'ready' ? null : habitsView === 'week' ? (
+      <HabitsList
+        slots={weekSlots}
+        days={weekRange.days}
+        today={today}
+        stats={data.stats}
+        pointsByHabit={data.combined?.flooredPointsByHabit ?? null}
+        availH={isDesktop ? habitsAreaH : undefined}
+        onShowDetail={setDetailHabit}
+        onMarkCell={handleCellClick}
+        onReorder={data.reorderHabits}
+        onOpenArchive={() => setArchiveOpen(true)}
+        onArchiveHabit={data.archiveHabit}
+        getNote={cellNotes.getNote}
+        onLongPressCell={(habit, date) => setNoteTarget({ habit, date })}
+      />
+    ) : habitsView === 'month' ? (
+      <MonthHeatmap
+        slots={todaySlots}
+        days={monthRange.days}
+        today={today}
+        stats={data.stats}
+        onShowDetail={setDetailHabit}
+        onMarkCell={handleCellClick}
+        onReorder={data.reorderHabits}
+        loading={false}
+        error={null}
+        availH={isDesktop ? habitsAreaH : undefined}
+      />
+    ) : habitsView === 'year' ? (
+      <YearHabitsList
+        slots={todaySlots}
+        today={today}
+        stats={data.stats}
+        availH={habitsAreaH}
+        onShowDetail={setDetailHabit}
+        onReorder={data.reorderHabits}
+        onOpenMonth={(month) => {
+          setMonthAnchor(month);
+          setViewMode('month');
+        }}
+      />
+    ) : null;
+
+  const dataBody =
+    data.status === 'ready' ? (
+      <DataView
+        slots={todaySlots}
+        stats={data.stats}
+        combined={data.combined}
+        range={isDesktop ? desktopRange : dataRange}
+        today={today}
+        onShowDetail={setDetailHabit}
+        desktop={isDesktop}
+      />
+    ) : null;
+
+  const errorNote = mutationError && (
+    <div className="mt-3 rounded-xl border border-red-500/30 bg-red-500/10 text-red-400 light:text-red-700 text-sm px-4 py-2">
+      {mutationError}
+    </div>
+  );
+
+  return (
+    <section className="text-ink-100">
+      {isDesktop ? (
+        // ── Desktop: two columns, one screen, no page scroll (Layout gives
+        //    this route pt-4 + pb-[76px]). Right: the trees (open plot + the
+        //    growing tree) above the habits. Left: the data, sized to fit.
+        <div
+          className="mx-auto grid gap-6 justify-center"
+          style={{
+            // Narrow on purpose — the habit cards and data cards keep a
+            // calm, compact width instead of stretching across the screen.
+            gridTemplateColumns: 'minmax(500px, 560px) minmax(360px, 420px)',
+            height: 'calc(100dvh - 92px)',
+            minHeight: 480,
+          }}
+        >
+          <div data-col="habits" className="min-h-0 flex flex-col gap-2.5">
+            <TreeCard inline {...treeProps} />
+            <div className="flex-1 min-h-0 flex flex-col">
+              {toolbar}
+              <ScrollY scrollRef={habitsScrollRef} className="flex-1 min-h-0">
+                {statusBlock}
+                {habitsBody}
+                {errorNote}
+              </ScrollY>
+            </div>
+          </div>
+          <div data-col="data" className="min-h-0 flex flex-col">
+            {/* The range follows the period toggle above the habits. */}
+            <div className="mb-2 flex items-baseline justify-between px-1 shrink-0">
+              <h2 className="text-sm font-semibold text-ink-100">נתונים</h2>
+              <span className="text-[11px] text-ink-300">
+                {DATA_RANGE_DAYS[desktopRange]} ימים אחרונים
+              </span>
+            </div>
+            <ScrollY className="flex-1 min-h-0" innerClassName="h-full">
+              {dataBody}
+            </ScrollY>
+          </div>
         </div>
-      )}
-      </>
+      ) : (
+        <>
+          {/* Digital tree — score drives growth; watered on every V */}
+          <TreeCard {...treeProps} />
+          {toolbar}
+          {statusBlock}
+          {habitsView === 'data' ? dataBody : habitsBody}
+          {errorNote}
+        </>
       )}
 
       {user && (
@@ -646,12 +687,33 @@ function NavBar({
 // ----------------------------------------------------------------------------
 // HabitsList — header row of day labels + one row per filled slot. (Week view)
 // ----------------------------------------------------------------------------
+// ── Desktop sizing ──────────────────────────────────────────────────────────
+// On the computer each habit card is one line with SQUARE cells (like the
+// phone's squares). The cell size is picked from the free height so the
+// whole week fits the screen without scrolling.
+const DESKTOP_CELL_GAP = 5;
+const DESKTOP_LIST_GAP = 10; // space-y-2.5 between the cards
+const DESKTOP_ROW_CHROME = 10; // card py-1 ×2 + 1px border ×2
+const DESKTOP_HEADER_H = 40; // day-labels row + its mb-2.5
+
+function desktopCellSize(availH: number, n: number): number {
+  if (availH <= 0 || n <= 0) return 40;
+  // −14: the rows wrapper's trailing 10px margin (space-y + dnd-kit's hidden
+  // live region after it) plus a small rounding margin — so no scrollbar.
+  const per = (availH - 14 - DESKTOP_HEADER_H + DESKTOP_LIST_GAP) / n - DESKTOP_LIST_GAP;
+  return Math.floor(Math.max(22, Math.min(40, per - DESKTOP_ROW_CHROME)));
+}
+function desktopTileSize(cell: number): number {
+  return Math.max(22, Math.min(40, cell));
+}
+
 function HabitsList({
   slots,
   days,
   today,
   stats,
   pointsByHabit,
+  availH,
   onShowDetail,
   onMarkCell,
   onReorder,
@@ -666,6 +728,9 @@ function HabitsList({
   stats: UserStats | null;
   /** Combined (frozen v1 + v2) points per habit — the displayed numbers. */
   pointsByHabit: Map<string, number> | null;
+  /** Desktop: the list's free height in px → one-line cards, cells sized
+   *  to fit. Omitted on the phone. */
+  availH?: number;
   onShowDetail: (habit: Habit) => void;
   onMarkCell: (
     habit: Habit,
@@ -707,6 +772,8 @@ function HabitsList({
     );
   }
 
+  const cell = availH !== undefined ? desktopCellSize(availH, sortedSlots.length) : undefined;
+
   return (
     <div className="space-y-2.5">
       <SortableHabitList
@@ -714,6 +781,33 @@ function HabitsList({
         onReorder={onReorder}
         onArchive={onArchiveHabit}
         archiveZone={
+          cell !== undefined ? (
+            // Desktop header: same columns as the one-line cards below
+            // (11px = the card's px-2.5 + its 1px border).
+            <div
+              className="grid items-end gap-x-2.5 mb-2.5"
+              style={{
+                gridTemplateColumns: `${desktopTileSize(cell)}px minmax(0, 1fr) ${
+                  7 * cell + 6 * DESKTOP_CELL_GAP
+                }px 16px`,
+                paddingInline: 11,
+              }}
+            >
+              <div className="flex justify-center">
+                <ArchiveDropZone onClick={onOpenArchive} />
+              </div>
+              <span />
+              <div
+                className="grid"
+                style={{ gridTemplateColumns: `repeat(7, ${cell}px)`, gap: DESKTOP_CELL_GAP }}
+              >
+                {days.map((d, i) => (
+                  <DayHeader key={i} day={d} isToday={isSameDay(d, today)} />
+                ))}
+              </div>
+              <span />
+            </div>
+          ) : (
           // Day-labels header — lives INSIDE the DndContext so the
           // ArchiveDropZone droppable registers correctly.
           // Outer layout uses CSS Grid (not flex) so the icon column and
@@ -731,12 +825,14 @@ function HabitsList({
               ))}
             </div>
           </div>
+          )
         }
         renderRow={(slot, dragHandleRef, dragListeners) => (
           <HabitRow
             slot={slot}
             days={days}
             today={today}
+            cell={cell}
             effectiveFor={(date) => effectiveFor(slot.habit!.id, date)}
             currentStreak={stats?.byHabit.get(slot.habit!.id)?.currentStreak ?? 0}
             totalPoints={displayPoints(pointsByHabit?.get(slot.habit!.id) ?? 0)}
@@ -790,10 +886,13 @@ function HabitRow({
   onLongPressCell,
   dragHandleRef,
   dragListeners,
+  cell,
 }: {
   slot: SlotView;
   days: Date[];
   today: Date;
+  /** Desktop: square cell size in px — switches to the one-line layout. */
+  cell?: number;
   effectiveFor: (dateStr: string) => LogStatus | undefined;
   currentStreak: number;
   totalPoints: number;
@@ -866,90 +965,138 @@ function HabitRow({
     });
   };
 
+  // Desktop (`cell` given): the same card laid out on ONE line — icon · name
+  // + target · 7 square cells of `cell` px · drawer chevron. The phone keeps
+  // the cells row with the name line under it.
+  const inline = cell !== undefined;
+  const tile = inline ? desktopTileSize(cell) : 0;
+
+  // Icon tile — DRAG HANDLE. A quick tap opens the detail sheet; a
+  // long-press (250ms) starts a drag. `touchAction:'none'` is what lets
+  // dnd-kit's TouchSensor intercept the long-press here, while the rest of
+  // the row keeps `touchAction:'auto'` so the page is still freely
+  // scrollable on mobile. Difficulty is intentionally NOT shown on the row
+  // icon — the colored dot lives only in the detail sheet now.
+  const iconButton = (
+    <button
+      ref={dragHandleRef}
+      type="button"
+      onClick={onShowDetail}
+      className={`relative ${inline ? '' : 'w-10 h-10 sm:w-12 sm:h-12 '}rounded-xl flex items-center justify-center shrink-0 hover:opacity-80 transition-opacity`}
+      style={{
+        ...iconTileStyle,
+        touchAction: 'none',
+        ...(inline ? { width: tile, height: tile } : {}),
+      }}
+      aria-label="פרטי הרגל"
+      {...dragListeners}
+    >
+      <HabitIcon name={habit.icon} size={inline ? Math.round(tile * 0.62) : 26} strokeWidth={1.8} />
+    </button>
+  );
+
+  const cellsGrid = (
+    <div
+      className={inline ? 'grid' : 'grid gap-1 sm:gap-2'}
+      style={
+        inline
+          ? { gridTemplateColumns: `repeat(7, ${cell}px)`, gap: DESKTOP_CELL_GAP }
+          : { gridTemplateColumns: 'repeat(7, minmax(0, 1fr))' }
+      }
+    >
+      {computeWeekCells({ slot, days, today, effectiveFor }).map((c, i) => (
+        <DayCell
+          key={i}
+          habit={habit}
+          mark={c.mark}
+          amount={c.amount}
+          completed={c.completed}
+          freqFill={c.freqFill}
+          isToday={c.isToday}
+          disabled={c.future}
+          streakDepth={c.streakDepth}
+          note={getNote(habit.id, c.dateStr)}
+          onClick={() => onMarkCell(habit, c.dateStr, c.mark, c.amount)}
+          onLongPress={() => onLongPressCell(habit, c.dateStr)}
+        />
+      ))}
+    </div>
+  );
+
+  // Habit name + weekly progress on a single line. The metadata (type /
+  // difficulty / points / streak) lives inside the drawer.
+  const nameButton = (
+    <button
+      type="button"
+      onClick={onShowDetail}
+      className="flex-1 min-w-0 flex items-center gap-1.5 text-right hover:opacity-80 transition-opacity"
+      aria-label="פרטי הרגל"
+    >
+      <span className="text-sm font-medium text-ink-100 truncate min-w-0">
+        {habit.name}
+      </span>
+      {/* Weekly / monthly target progress (daily habits show nothing).
+          Separated from the name by a bullet, in white at 80% opacity so
+          it's clearly secondary to (but not part of) the habit name. */}
+      {periodLabel && (
+        <span className="shrink-0 text-[11px] text-ink-300">
+          · {periodLabel}: {periodDone}/{habit.frequency_target}
+        </span>
+      )}
+    </button>
+  );
+
+  // Drawer toggle — always available; the drawer holds the habit's metadata
+  // line and, when set, its description.
+  const chevronButton = (
+    <button
+      type="button"
+      onClick={toggleDesc}
+      className="shrink-0 -m-1 p-1 text-ink-300 hover:text-ink-100 transition-colors"
+      aria-label={descOpen ? 'הסתר פרטים' : 'הצג פרטים'}
+      aria-expanded={descOpen}
+    >
+      {/* Single minimalist chevron — points down, flips up when open. */}
+      <ChevronDown
+        size={16}
+        className={descOpen ? 'rotate-180' : ''}
+        style={{ transition: 'transform 360ms cubic-bezier(0.65, 0, 0.35, 1)' }}
+      />
+    </button>
+  );
+
   return (
-    <div className="relative rounded-2xl border border-surface-border bg-surface-card px-2 sm:px-3 py-2.5">
-      {/* Top row: icon tile (its own block) + cells grid (separate block).
-          CSS Grid (not flex) so the icon column + 7-day grid stay locked to
-          the same column geometry as the day-headers row above. */}
-      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
-        {/* Icon tile — DRAG HANDLE. A quick tap opens the detail sheet; a
-            long-press (250ms) starts a drag. `touchAction:'none'` is what
-            lets dnd-kit's TouchSensor intercept the long-press here, while
-            the rest of the row keeps `touchAction:'auto'` so the page is
-            still freely scrollable on mobile. */}
-        <button
-          ref={dragHandleRef}
-          type="button"
-          onClick={onShowDetail}
-          className="relative w-10 h-10 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center shrink-0 hover:opacity-80 transition-opacity"
-          style={{ ...iconTileStyle, touchAction: 'none' }}
-          aria-label="פרטי הרגל"
-          {...dragListeners}
+    <div
+      className={`relative rounded-2xl border border-surface-border bg-surface-card ${
+        inline ? 'px-2.5 py-1' : 'px-2 sm:px-3 py-2.5'
+      }`}
+    >
+      {inline ? (
+        <div
+          className="grid items-center gap-x-2.5"
+          style={{ gridTemplateColumns: `${tile}px minmax(0, 1fr) auto auto` }}
         >
-          <HabitIcon name={habit.icon} size={26} strokeWidth={1.8} />
-          {/* Difficulty is intentionally NOT shown on the row icon — the
-              colored dot lives only in the detail sheet now. */}
-        </button>
-
-        <div className="grid gap-1 sm:gap-2" style={{gridTemplateColumns: 'repeat(7, minmax(0, 1fr))'}}>
-          {computeWeekCells({ slot, days, today, effectiveFor }).map((c, i) => (
-            <DayCell
-              key={i}
-              habit={habit}
-              mark={c.mark}
-              amount={c.amount}
-              completed={c.completed}
-              freqFill={c.freqFill}
-              isToday={c.isToday}
-              disabled={c.future}
-              streakDepth={c.streakDepth}
-              note={getNote(habit.id, c.dateStr)}
-              onClick={() => onMarkCell(habit, c.dateStr, c.mark, c.amount)}
-              onLongPress={() => onLongPressCell(habit, c.dateStr)}
-            />
-          ))}
+          {iconButton}
+          {nameButton}
+          {cellsGrid}
+          {chevronButton}
         </div>
-      </div>
-
-      {/* Bottom: habit name + weekly progress on a single line. The metadata
-          (type / difficulty / points / streak) now lives inside the drawer.
-          A chevron at the far end (left in RTL) toggles that drawer. */}
-      <div className="mt-2 flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={onShowDetail}
-          className="flex-1 min-w-0 flex items-center gap-1.5 text-right hover:opacity-80 transition-opacity"
-          aria-label="פרטי הרגל"
-        >
-          <span className="text-sm font-medium text-ink-100 truncate min-w-0">
-            {habit.name}
-          </span>
-          {/* Weekly / monthly target progress (daily habits show nothing).
-              Separated from the name by a bullet, in white at 80% opacity so
-              it's clearly secondary to (but not part of) the habit name. */}
-          {periodLabel && (
-            <span className="shrink-0 text-[11px] text-ink-300">
-              · {periodLabel}: {periodDone}/{habit.frequency_target}
-            </span>
-          )}
-        </button>
-        {/* Drawer toggle — always available; the drawer holds the habit's
-            metadata line and, when set, its description. */}
-        <button
-          type="button"
-          onClick={toggleDesc}
-          className="shrink-0 -m-1 p-1 text-ink-300 hover:text-ink-100 transition-colors"
-          aria-label={descOpen ? 'הסתר פרטים' : 'הצג פרטים'}
-          aria-expanded={descOpen}
-        >
-          {/* Single minimalist chevron — points down, flips up when open. */}
-          <ChevronDown
-            size={16}
-            className={descOpen ? 'rotate-180' : ''}
-            style={{ transition: 'transform 360ms cubic-bezier(0.65, 0, 0.35, 1)' }}
-          />
-        </button>
-      </div>
+      ) : (
+        <>
+          {/* Top row: icon tile (its own block) + cells grid (separate
+              block). CSS Grid (not flex) so the icon column + 7-day grid stay
+              locked to the same column geometry as the day-headers row. */}
+          <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+            {iconButton}
+            {cellsGrid}
+          </div>
+          {/* Bottom: name + progress, chevron at the far end (left in RTL). */}
+          <div className="mt-2 flex items-center gap-1.5">
+            {nameButton}
+            {chevronButton}
+          </div>
+        </>
+      )}
 
       {/* Drawer — opens/closes like a drawer with a smooth, symmetric
           ease-in-out. Uses the grid-rows 0fr↔1fr technique so the height
@@ -1056,11 +1203,14 @@ function MonthHeatmap({
   onReorder,
   loading,
   error,
+  availH,
 }: {
   slots: SlotView[];
   days: Date[];
   today: Date;
   stats: UserStats | null;
+  /** Desktop: the list's free height in px → one-line rows sized to fit. */
+  availH?: number;
   onShowDetail: (habit: Habit) => void;
   onMarkCell: (
     habit: Habit,
@@ -1103,6 +1253,15 @@ function MonthHeatmap({
     );
   }
 
+  // Desktop: two lines of month squares per row, sized so every habit fits.
+  let cell: number | undefined;
+  if (availH !== undefined) {
+    const n = sortedSlots.length;
+    // −14: trailing margin of the rows wrapper + rounding (see desktopCellSize).
+    const per = availH > 0 ? (availH - 14 + DESKTOP_LIST_GAP) / n - DESKTOP_LIST_GAP : 60;
+    cell = Math.floor(Math.max(12, Math.min(22, (per - DESKTOP_ROW_CHROME - 3) / 2)));
+  }
+
   return (
     <SortableHabitList
       slots={sortedSlots}
@@ -1112,6 +1271,7 @@ function MonthHeatmap({
           slot={slot}
           days={days}
           today={today}
+          cell={cell}
           habitStats={stats?.byHabit.get(slot.habit!.id) ?? null}
           onShowDetail={() => onShowDetail(slot.habit!)}
           onMarkCell={onMarkCell}
@@ -1132,11 +1292,14 @@ function MonthHabitRow({
   onMarkCell,
   dragHandleRef,
   dragListeners,
+  cell,
 }: {
   slot: SlotView;
   days: Date[];
   today: Date;
   habitStats: HabitScoreResult | null;
+  /** Desktop: month-square size in px — switches to the one-line layout. */
+  cell?: number;
   onShowDetail: () => void;
   onMarkCell: (
     habit: Habit,
@@ -1163,6 +1326,82 @@ function MonthHabitRow({
   // Pull the same stat indicators the week view shows so the two layouts
   // feel like the same habit "card" in different orientations.
   const currentStreak = habitStats?.currentStreak ?? 0;
+
+  // The month's day cells — shared by the phone card and the desktop row.
+  const monthCells = days.map((d, i) => {
+    const future = isFuture(d, today);
+    const isToday = isSameDay(d, today);
+    const dateStr = toDateString(d);
+    const sFromStats = habitStats?.effectiveByDate.get(dateStr);
+    const mark: LogStatus | undefined =
+      sFromStats && sFromStats !== 'blank' ? sFromStats : undefined;
+    const amount = habitStats?.amountByDate.get(dateStr) ?? null;
+    return (
+      <MonthCell
+        key={i}
+        habit={habit}
+        date={d}
+        mark={mark}
+        amount={amount}
+        isToday={isToday}
+        future={future}
+        onClick={() =>
+          !future && onMarkCell(habit, dateStr, mark, amount)
+        }
+      />
+    );
+  });
+
+  // Desktop (`cell` given): one line — icon · name + days done · the month
+  // as two lines of 16 small squares.
+  if (cell !== undefined) {
+    const tile = desktopTileSize(cell * 2 + 3);
+    return (
+      <div className="rounded-2xl border border-surface-border bg-surface-card px-2.5 py-1">
+        <div
+          className="grid items-center gap-x-2.5"
+          style={{ gridTemplateColumns: `${tile}px minmax(0, 1fr) auto` }}
+        >
+          <button
+            ref={dragHandleRef}
+            type="button"
+            onClick={onShowDetail}
+            className="relative rounded-xl flex items-center justify-center shrink-0 hover:opacity-80 transition-opacity"
+            style={{ ...iconTileStyle, width: tile, height: tile, touchAction: 'none' }}
+            aria-label="פרטי הרגל"
+            {...dragListeners}
+          >
+            <HabitIcon name={habit.icon} size={Math.round(tile * 0.62)} strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            onClick={onShowDetail}
+            className="min-w-0 flex items-center gap-1.5 text-right hover:opacity-80 transition-opacity"
+            aria-label="פרטי הרגל"
+          >
+            <span className="text-sm font-medium text-ink-100 truncate min-w-0">
+              {habit.name}
+            </span>
+            <span className="shrink-0 text-[11px] text-ink-300">
+              · {monthCompletions}/{days.length} ימים
+            </span>
+            {currentStreak >= 3 && (
+              <span className="shrink-0 text-[11px] text-amber-400 inline-flex items-center gap-0.5">
+                <Emoji emoji="🔥" size={11} /> {currentStreak}
+              </span>
+            )}
+          </button>
+          <div
+            className="grid"
+            dir="rtl"
+            style={{ gridTemplateColumns: `repeat(16, ${cell}px)`, gap: 3 }}
+          >
+            {monthCells}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-2xl border border-surface-border bg-surface-card px-2 sm:px-3 py-2.5">
@@ -1224,29 +1463,261 @@ function MonthHabitRow({
           No weekday alignment, no date labels — just color intensity, like
           HabitKit. 11 columns fit a full month in ≤3 rows. */}
       <div className="mt-1 grid grid-cols-11 gap-1" dir="rtl">
-        {days.map((d, i) => {
-          const future = isFuture(d, today);
-          const isToday = isSameDay(d, today);
-          const dateStr = toDateString(d);
-          const sFromStats = habitStats?.effectiveByDate.get(dateStr);
-          const mark: LogStatus | undefined =
-            sFromStats && sFromStats !== 'blank' ? sFromStats : undefined;
-          const amount = habitStats?.amountByDate.get(dateStr) ?? null;
-          return (
-            <MonthCell
-              key={i}
-              habit={habit}
-              date={d}
-              mark={mark}
-              amount={amount}
-              isToday={isToday}
-              future={future}
-              onClick={() =>
-                !future && onMarkCell(habit, dateStr, mark, amount)
-              }
-            />
-          );
-        })}
+        {monthCells}
+      </div>
+    </div>
+  );
+}
+
+
+// ----------------------------------------------------------------------------
+// YearHabitsList — desktop "שנתי" view: each habit on one line with 12 squares,
+// one per month of the last 12 (newest on the left, as RTL time flows). A
+// square's shade = how much of that month's goal was done. Clicking a month
+// opens it in the monthly view.
+// ----------------------------------------------------------------------------
+const HEB_MONTH_SHORT = [
+  'ינו׳', 'פבר׳', 'מרץ', 'אפר׳', 'מאי', 'יוני',
+  'יולי', 'אוג׳', 'ספט׳', 'אוק׳', 'נוב׳', 'דצמ׳',
+] as const;
+const HEB_MONTH_LONG = [
+  'ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני',
+  'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר',
+] as const;
+const YEAR_CELL_GAP = 4;
+// Width the year squares can use: the column minus the card chrome, the icon
+// tile, a minimum name area and the gaps between them.
+const YEAR_NAME_MIN = 150;
+
+function YearHabitsList({
+  slots,
+  today,
+  stats,
+  availH,
+  onShowDetail,
+  onReorder,
+  onOpenMonth,
+}: {
+  slots: SlotView[];
+  today: Date;
+  stats: UserStats | null;
+  availH: number;
+  onShowDetail: (habit: Habit) => void;
+  onReorder: (orderedHabitIds: string[]) => Promise<void>;
+  onOpenMonth: (month: Date) => void;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [listW, setListW] = useState(0);
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const update = () => setListW(el.clientWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const sortedSlots = SLOT_INDEXES.map((i) => slots.find((s) => s.slot_index === i))
+    .filter((s): s is SlotView => !!s?.habit)
+    .sort((a, b) => (a.habit!.sort_order ?? 0) - (b.habit!.sort_order ?? 0));
+
+  if (sortedSlots.length === 0) {
+    return (
+      <div className="rounded-2xl border border-dashed border-surface-border bg-surface-card/40 px-4 py-10 text-center text-ink-300 text-sm">
+        עוד אין הרגלים. לחץ על "+ הרגל" למעלה כדי להתחיל.
+      </div>
+    );
+  }
+
+  // The last 12 months, oldest first (RTL renders the first on the right).
+  const months = Array.from(
+    { length: 12 },
+    (_, k) => new Date(today.getFullYear(), today.getMonth() - 11 + k, 1),
+  );
+
+  // Square size: fits both the free height (every habit visible) and the
+  // width (12 squares beside the name).
+  const n = sortedSlots.length;
+  const per = availH > 0 ? (availH - 14 - DESKTOP_HEADER_H + DESKTOP_LIST_GAP) / n - DESKTOP_LIST_GAP : 60;
+  const byHeight = per - DESKTOP_ROW_CHROME;
+  const tile = desktopTileSize(Math.max(22, Math.min(40, byHeight)));
+  const byWidth =
+    listW > 0
+      ? (listW - 22 - tile - YEAR_NAME_MIN - 2 * 10 - 11 * YEAR_CELL_GAP) / 12
+      : 26;
+  const cell = Math.floor(Math.max(16, Math.min(40, byHeight, byWidth)));
+  const cols = `${tile}px minmax(0, 1fr) ${12 * cell + 11 * YEAR_CELL_GAP}px`;
+
+  return (
+    <div ref={listRef} className="space-y-2.5">
+      <SortableHabitList
+        slots={sortedSlots}
+        onReorder={onReorder}
+        archiveZone={
+          <div
+            className="grid items-end gap-x-2.5 mb-2.5"
+            style={{ gridTemplateColumns: cols, paddingInline: 11, height: DESKTOP_HEADER_H - 10 }}
+          >
+            <span />
+            <span />
+            <div
+              className="grid"
+              style={{ gridTemplateColumns: `repeat(12, ${cell}px)`, gap: YEAR_CELL_GAP }}
+            >
+              {months.map((m, i) => {
+                const isNow = i === 11;
+                return (
+                  <span
+                    key={i}
+                    className={`text-center text-[10px] leading-none pb-1 ${
+                      isNow ? 'text-ink-100 font-bold' : 'text-ink-300'
+                    }`}
+                  >
+                    {HEB_MONTH_SHORT[m.getMonth()]}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        }
+        renderRow={(slot, dragHandleRef, dragListeners) => (
+          <YearHabitRow
+            slot={slot}
+            months={months}
+            today={today}
+            hs={stats?.byHabit.get(slot.habit!.id) ?? null}
+            cols={cols}
+            tile={tile}
+            cell={cell}
+            onShowDetail={() => onShowDetail(slot.habit!)}
+            onOpenMonth={onOpenMonth}
+            dragHandleRef={dragHandleRef}
+            dragListeners={dragListeners}
+          />
+        )}
+      />
+    </div>
+  );
+}
+
+function YearHabitRow({
+  slot,
+  months,
+  today,
+  hs,
+  cols,
+  tile,
+  cell,
+  onShowDetail,
+  onOpenMonth,
+  dragHandleRef,
+  dragListeners,
+}: {
+  slot: SlotView;
+  months: Date[];
+  today: Date;
+  hs: HabitScoreResult | null;
+  cols: string;
+  tile: number;
+  cell: number;
+  onShowDetail: () => void;
+  onOpenMonth: (month: Date) => void;
+  dragHandleRef?: DragHandleRef;
+  dragListeners?: DragHandleListeners;
+}) {
+  const habit = slot.habit!;
+  const todayStr = toDateString(today);
+  const startStr = slot.habitStartDate;
+
+  // Per month: how many V's, and the share of that month's goal that was met.
+  let yearDone = 0;
+  const cells = months.map((m) => {
+    const y = m.getFullYear();
+    const mo = m.getMonth();
+    const daysInMonth = new Date(y, mo + 1, 0).getDate();
+    let active = 0;
+    let done = 0;
+    for (let d = 1; d <= daysInMonth; d++) {
+      const ds = toDateString(new Date(y, mo, d));
+      if (ds > todayStr) break;
+      if (startStr && ds < startStr) continue;
+      active++;
+      if (hs?.effectiveByDate.get(ds) === 'V') done++;
+    }
+    yearDone += done;
+    if (active === 0) return { m, done, ratio: null as number | null };
+    const expected =
+      habit.frequency_period === 'daily'
+        ? active
+        : habit.frequency_period === 'weekly'
+          ? (active / 7) * habit.frequency_target
+          : (active / daysInMonth) * habit.frequency_target;
+    return { m, done, ratio: Math.min(1, done / Math.max(1, expected)) };
+  });
+
+  return (
+    <div className="rounded-2xl border border-surface-border bg-surface-card px-2.5 py-1">
+      <div className="grid items-center gap-x-2.5" style={{ gridTemplateColumns: cols }}>
+        <button
+          ref={dragHandleRef}
+          type="button"
+          onClick={onShowDetail}
+          className="relative rounded-xl flex items-center justify-center shrink-0 hover:opacity-80 transition-opacity"
+          style={{
+            backgroundColor: hexWithAlpha(habit.color, 0.12),
+            color: habit.color,
+            width: tile,
+            height: tile,
+            touchAction: 'none',
+          }}
+          aria-label="פרטי הרגל"
+          {...dragListeners}
+        >
+          <HabitIcon name={habit.icon} size={Math.round(tile * 0.62)} strokeWidth={1.8} />
+        </button>
+        <button
+          type="button"
+          onClick={onShowDetail}
+          className="min-w-0 flex items-center gap-1.5 text-right hover:opacity-80 transition-opacity"
+          aria-label="פרטי הרגל"
+        >
+          <span className="text-sm font-medium text-ink-100 truncate min-w-0" title={`${yearDone} פעמים ב-12 החודשים האחרונים`}>
+            {habit.name}
+          </span>
+        </button>
+        <div
+          className="grid"
+          style={{ gridTemplateColumns: `repeat(12, ${cell}px)`, gap: YEAR_CELL_GAP }}
+        >
+          {cells.map(({ m, done, ratio }, i) => {
+            const pct = ratio === null ? null : Math.round(ratio * 100);
+            const bg =
+              ratio === null
+                ? 'transparent'
+                : ratio >= 0.95
+                  ? habit.color
+                  : hexWithAlpha(habit.color, 0.12 + ratio * 0.78);
+            return (
+              <button
+                key={i}
+                type="button"
+                onClick={() => onOpenMonth(m)}
+                className="aspect-square rounded-md hover:brightness-110 transition"
+                style={{
+                  backgroundColor: bg,
+                  border: ratio === null ? '1px dashed var(--color-surface-border)' : undefined,
+                }}
+                title={
+                  pct === null
+                    ? `${HEB_MONTH_LONG[m.getMonth()]} — עוד לא היה`
+                    : `${HEB_MONTH_LONG[m.getMonth()]}: ${done} פעמים · ${pct}% מהיעד`
+                }
+                aria-label={`${HEB_MONTH_LONG[m.getMonth()]}`}
+              />
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -1262,6 +1733,7 @@ function DataView({
   range,
   today,
   onShowDetail,
+  desktop = false,
 }: {
   slots: SlotView[];
   stats: UserStats | null;
@@ -1269,7 +1741,33 @@ function DataView({
   range: DataRange;
   today: Date;
   onShowDetail: (habit: Habit) => void;
+  /** Desktop column: the per-habit cards sit in ONE sideways-scrolling row
+   *  (instead of the phone's 3-column grid), the weekday bars are shorter and
+   *  the chart stretches/shrinks to fill the column — so it all fits one
+   *  screen. */
+  desktop?: boolean;
 }) {
+  // Sideways strip: a plain mouse wheel scrolls it sideways (no shift key
+  // needed), until it reaches either end — then the page/column scrolls on.
+  const stripRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!desktop || !el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      const max = el.scrollWidth - el.clientWidth;
+      if (max <= 0) return;
+      // RTL: scrollLeft runs from 0 (right edge) down to −max (left edge).
+      const next = Math.max(-max, Math.min(0, el.scrollLeft - e.deltaY));
+      if (next === el.scrollLeft) return; // at an end — let it pass through
+      e.preventDefault();
+      el.scrollLeft = next;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+    // `slots`: the strip only mounts once there are habits to show.
+  }, [desktop, slots]);
+
   // Read trees_planted from the shared profile (Supabase-backed).
   const { profile } = useCurrentProfile();
   const treesPlanted = profile?.trees_planted ?? 0;
@@ -1304,8 +1802,25 @@ function DataView({
     );
   }
 
+  // Σ(habit cards) vs the chart total — the gap is the admin adjustment plus
+  // points from archived habits (shown as one small reconciliation note).
+  const reconcileGap = (() => {
+    const habitCardsSum = orderedHabits.reduce(
+      (s, h) => s + Math.round(combined?.flooredPointsByHabit.get(h.id) ?? 0),
+      0,
+    );
+    return Math.round(trueTotal) - habitCardsSum;
+  })();
+
+  const kpiIcon = desktop ? 20 : 28;
+
   return (
-    <div className="space-y-3">
+    <div
+      className={desktop ? 'h-full grid grid-cols-1 gap-2.5' : 'space-y-3'}
+      // Desktop: only the chart row stretches/shrinks (min 64px) so the
+      // column fills the screen exactly; every other block keeps its size.
+      style={desktop ? { gridTemplateRows: 'auto minmax(64px, 1fr) auto auto' } : undefined}
+    >
       {/* KPI row — four cards. RTL: first DOM child is rightmost. Order:
           1) במסע כבר      (rightmost) — uses the app's compass logo
           2) ימים מושלמים            — ✨ emoji
@@ -1313,11 +1828,12 @@ function DataView({
           4) עצים שנשתלו  (leftmost) — mature-tree illustration */}
       <div className="grid grid-cols-4 gap-2">
         <KpiCard
+          compact={desktop}
           icon={
             <img
               src="/logo.png?v=5"
               alt=""
-              className="w-7 h-7 object-contain"
+              className={desktop ? 'w-5 h-5 object-contain' : 'w-7 h-7 object-contain'}
             />
           }
           label="במסע כבר"
@@ -1325,19 +1841,22 @@ function DataView({
           suffix={daysSinceStart === 1 ? 'יום' : 'ימים'}
         />
         <KpiCard
-          icon={<Emoji emoji="✨" size={28} />}
+          compact={desktop}
+          icon={<Emoji emoji="✨" size={kpiIcon} />}
           label="ימים מושלמים"
           value={perfectDays}
         />
         <KpiCard
-          icon={<Emoji emoji="🔥" size={28} />}
+          compact={desktop}
+          icon={<Emoji emoji="🔥" size={kpiIcon} />}
           label="הרצף הכי ארוך"
           value={bestStreak}
           suffix={bestStreak === 1 ? 'יום' : 'ימים'}
         />
         <KpiCard
+          compact={desktop}
           icon={
-            <span className="w-8 h-8 block">
+            <span className={desktop ? 'w-6 h-6 block' : 'w-8 h-8 block'}>
               <YoungTree />
             </span>
           }
@@ -1349,65 +1868,95 @@ function DataView({
       {/* Cumulative score over the range. baseOffset reconciles whatever
           drift exists between the sum-of-daily-deltas and the true score
           (score_adjustment, pre-range history, archived-habit points),
-          so the chart's ending number matches the tree card exactly. */}
-      <CumulativeScoreChart
-        points={cumulativePoints}
-        baseOffset={chartBaseOffset}
-      />
-
-      {/* Day-of-week pattern */}
-      <WeekdayBars counts={weekdayVCount} />
-
-      {/* Per-habit grid — 3 columns, each card with key habit metrics.
-          A small reconciliation line under the grid closes any gap between
-          Σ(visible habit cards) and the chart total. The gap comes from
-          two sources that don't map to a habit card: score_adjustment
-          (admin bump / penalty) and points from habits the user later
-          archived / removed from a slot. We show one combined delta so the
-          arithmetic reads clean without the user having to know why. */}
-      <div>
-        <h3 className="text-[11px] uppercase tracking-wider text-ink-100 mb-2 px-1">
-          לפי הרגל
-        </h3>
-        <div className="grid grid-cols-3 gap-2">
-          {orderedHabits.map((habit) => (
-            <HabitDataCard
-              key={habit.id}
-              habit={habit}
-              totalPoints={combined?.flooredPointsByHabit.get(habit.id) ?? 0}
-              vCountInRange={vCountInRangeByHabit.get(habit.id) ?? 0}
-              startDate={startDateByHabit.get(habit.id) ?? null}
-              today={today}
-              rangeDays={rangeDays}
-              onClick={() => onShowDetail(habit)}
-            />
-          ))}
+          so the chart's ending number matches the tree card exactly.
+          Desktop: the chart and the weekday bars share one row. */}
+      {desktop ? (
+        <div className="min-h-0 grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-2.5">
+          <div className="min-h-0 flex flex-col">
+            <CumulativeScoreChart fill points={cumulativePoints} baseOffset={chartBaseOffset} />
+          </div>
+          <WeekdayBars fill counts={weekdayVCount} />
         </div>
-        {(() => {
-          const habitCardsSum = orderedHabits.reduce(
-            (s, h) => s + Math.round(combined?.flooredPointsByHabit.get(h.id) ?? 0),
-            0,
-          );
-          const chartTotal = Math.round(trueTotal);
-          const gap = chartTotal - habitCardsSum;
-          if (gap === 0) return null;
-          const sign = gap > 0 ? '+' : '';
-          return (
-            <p className="mt-2 text-[10px] text-ink-300 text-center leading-snug">
+      ) : (
+        <>
+          <CumulativeScoreChart
+            points={cumulativePoints}
+            baseOffset={chartBaseOffset}
+          />
+          {/* Day-of-week pattern */}
+          <WeekdayBars counts={weekdayVCount} />
+        </>
+      )}
+
+      {/* Per-habit cards — the phone shows a 3-column grid, the desktop one
+          sideways-scrolling row. A small reconciliation note closes any gap
+          between Σ(habit cards) and the chart total. The gap comes from two
+          sources that don't map to a habit card: score_adjustment (admin
+          bump / penalty) and points from habits the user later archived /
+          removed from a slot. We show one combined delta so the arithmetic
+          reads clean without the user having to know why. */}
+      <div>
+        <div className="flex items-baseline justify-between gap-2 mb-2 px-1">
+          <h3 className="text-[11px] uppercase tracking-wider text-ink-100">
+            לפי הרגל
+          </h3>
+          {desktop && reconcileGap !== 0 && (
+            <span className="text-[10px] text-ink-300 truncate">
               + התאמת אדמין / הרגלים ישנים:{' '}
               <span
                 className={`tabular-nums font-medium ${
-                  gap > 0 ? 'text-forest-500' : 'text-red-400'
+                  reconcileGap > 0 ? 'text-forest-500' : 'text-red-400'
                 }`}
               >
-                {sign}
-                {gap}
+                {reconcileGap > 0 ? '+' : ''}
+                {reconcileGap}
               </span>{' '}
-              נק׳ = <span className="text-ink-100 tabular-nums">{chartTotal}</span>{' '}
-              (הניקוד הכולל בגרף)
-            </p>
-          );
-        })()}
+              נק׳
+            </span>
+          )}
+        </div>
+        <div
+          ref={stripRef}
+          className={desktop ? 'habit-strip-scroll flex gap-2 pb-1.5' : 'grid grid-cols-3 gap-2'}
+        >
+          {orderedHabits.map((habit) => {
+            const card = (
+              <HabitDataCard
+                key={habit.id}
+                habit={habit}
+                totalPoints={combined?.flooredPointsByHabit.get(habit.id) ?? 0}
+                vCountInRange={vCountInRangeByHabit.get(habit.id) ?? 0}
+                startDate={startDateByHabit.get(habit.id) ?? null}
+                today={today}
+                rangeDays={rangeDays}
+                onClick={() => onShowDetail(habit)}
+              />
+            );
+            // Strip: fixed-width cards (≈ the phone's 3-across size).
+            return desktop ? (
+              <div key={habit.id} className="grid w-[132px] shrink-0">
+                {card}
+              </div>
+            ) : (
+              card
+            );
+          })}
+        </div>
+        {!desktop && reconcileGap !== 0 && (
+          <p className="mt-2 text-[10px] text-ink-300 text-center leading-snug">
+            + התאמת אדמין / הרגלים ישנים:{' '}
+            <span
+              className={`tabular-nums font-medium ${
+                reconcileGap > 0 ? 'text-forest-500' : 'text-red-400'
+              }`}
+            >
+              {reconcileGap > 0 ? '+' : ''}
+              {reconcileGap}
+            </span>{' '}
+            נק׳ = <span className="text-ink-100 tabular-nums">{Math.round(trueTotal)}</span>{' '}
+            (הניקוד הכולל בגרף)
+          </p>
+        )}
       </div>
 
       {/* Yearly heatmap — last 365 days regardless of selected range */}
@@ -1417,3 +1966,51 @@ function DataView({
 }
 
 
+
+// ----------------------------------------------------------------------------
+// Desktop helpers
+// ----------------------------------------------------------------------------
+/** Live height (px) of an element, while `active`. */
+function useElementHeight(
+  ref: React.RefObject<HTMLElement | null>,
+  active: boolean,
+): number {
+  const [h, setH] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!active || !el) return;
+    const update = () => setH(el.clientHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, active]);
+  return h;
+}
+
+/** A desktop column's scroll area (used only if a short screen can't fit
+ *  it). The slim green scrollbar sits in the gap to the RIGHT of the column
+ *  (outer dir=ltr + negative margin), the content stays RTL and aligned. */
+function ScrollY({
+  children,
+  className = '',
+  innerClassName = '',
+  scrollRef,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  innerClassName?: string;
+  scrollRef?: React.Ref<HTMLDivElement>;
+}) {
+  return (
+    <div
+      ref={scrollRef}
+      dir="ltr"
+      className={`overflow-y-auto overflow-x-hidden vision-feed-scroll -mr-3 ${className}`}
+    >
+      <div dir="rtl" className={`pr-3 ${innerClassName}`}>
+        {children}
+      </div>
+    </div>
+  );
+}

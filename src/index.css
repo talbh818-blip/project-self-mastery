@@ -794,6 +794,30 @@ html {
   background: var(--color-forest-600, #3a7249);
 }
 
+/* Sideways strip of habit cards (desktop "לפי הרגל") — the same slim green
+   thumb, laid horizontally. RTL so the strip starts on the right. */
+.habit-strip-scroll {
+  direction: rtl;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-forest-700, #2f5d3a) transparent;
+  overscroll-behavior-x: contain;
+}
+.habit-strip-scroll::-webkit-scrollbar {
+  height: 6px;
+}
+.habit-strip-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.habit-strip-scroll::-webkit-scrollbar-thumb {
+  background: var(--color-forest-700, #2f5d3a);
+  border-radius: 9999px;
+}
+.habit-strip-scroll::-webkit-scrollbar-button {
+  display: none;
+}
+
 /* "Saving…" indicator — three dots that fade in sequence (a soft typing-style
    pulse) instead of the word "שומר". Each dot is staggered by 0.18s. */
 @keyframes vision-saving-dot {

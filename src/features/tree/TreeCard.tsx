@@ -161,7 +161,7 @@ const TREE_BY_STAGE: Record<Stage, () => React.ReactElement> = {
 // 10-trees-a-month cap, and the carryover bank. cycle_score_floor is a FROZEN
 // legacy value — it only feeds the one-time opening bank (v1 points not yet
 // spent at the epoch) and must never be rewritten. Used by the phone TreeCard
-// and the desktop TreeHeroPanel so both show the same tree.
+// and its desktop (inline) mode, so both show the same tree.
 function useTreeState(userId: string, v1Total: number, v2Total: number) {
   // trees_planted lives on the profile row in Supabase so admin can edit it
   // (and so it survives across devices). Writes go through the profile, then
@@ -244,6 +244,10 @@ type Props = {
    *  totalScore / cycle_score_floor flashes a wrong (often "ready to plant")
    *  state on every refresh. */
   ready?: boolean;
+  /** Desktop: render the card (no popup) with the plot open right below it,
+   *  filling the parent's height; the card's ripe-tree button plants
+   *  directly. The phone keeps the tappable card + "החלקה שלי" popup. */
+  inline?: boolean;
 };
 
 export function TreeCard({
@@ -253,8 +257,9 @@ export function TreeCard({
   userId,
   scoreAnim,
   ready = true,
+  inline = false,
 }: Props) {
-  // ── Tree state (V2 economy) — shared with the desktop TreeHeroPanel ─────
+  // ── Tree state (V2 economy) — shared with the popup and inline modes ────
   const {
     refresh,
     treesPlanted,
@@ -268,6 +273,26 @@ export function TreeCard({
     stage,
     progressPct,
   } = useTreeState(userId, v1Total, v2Total);
+
+  // Planting straight from the card + drag persistence — used by the inline
+  // (desktop) mode; the phone plants inside TreeFieldModal instead.
+  const {
+    plantingPhase,
+    startPlanting,
+    growingPlacement,
+    persistGrowing,
+    persistPlacements,
+    isAnimating,
+  } = useTreePlanting({
+    userId,
+    isMature,
+    treesPlanted,
+    treePlacements,
+    cycleTarget,
+    onPlanted: async () => {
+      await Promise.all([refresh(), loadPlantings()]);
+    },
+  });
 
   // ── First-time tooltip ───────────────────────────────────────────────────
   const [showTooltip, setShowTooltip] = useState<boolean>(
@@ -343,8 +368,8 @@ export function TreeCard({
   // quiet skeleton of the same height instead of computing the tree state
   // from half-loaded data (which flashed a wrong "ready to plant" meter).
   if (!ready || plantings === null) {
-    return (
-      <div className="mb-3 rounded-2xl border border-surface-border bg-surface-card px-4 py-3 relative overflow-hidden">
+    const skeleton = (
+      <div className={`${inline ? '' : 'mb-3 '}rounded-2xl border border-surface-border bg-surface-card px-4 py-3 relative overflow-hidden`}>
         <div className="flex items-center gap-3 animate-pulse">
           <div className="shrink-0 w-20 h-16 rounded-xl bg-surface-raised" />
           <div className="flex-1 min-w-0 space-y-2">
@@ -355,26 +380,134 @@ export function TreeCard({
         </div>
       </div>
     );
+    if (!inline) return skeleton;
+    return (
+      <div className="h-full flex flex-col gap-3">
+        {skeleton}
+        <div className="flex-1 rounded-2xl border border-surface-border bg-surface-card animate-pulse" />
+      </div>
+    );
   }
 
-  return (
-    <>
+  // The growing tree + stage + meter + score — the phone card's content,
+  // reused inside the desktop hero.
+  const statusBody = (
+    <div className="flex items-center gap-3">
+
+      {/* ── Tree illustration (right in RTL — first in DOM) ─────────── */}
+      <div className="relative shrink-0 w-20 h-16">
+        <TreeSVGComponent />
+        {/* Water drops fall from above the tree canopy */}
+        {waterDrops.map((drop, i) => (
+          <span
+            key={drop.id}
+            className="water-drop"
+            style={{
+              top: '-2px',
+              left: `${drop.x}px`,
+              animationDelay: `${i * 0.1}s`,
+            }}
+          />
+        ))}
+        {/* Trees-planted badge — small circle pinned to the bottom-right
+            of the tree illustration (visually right in both LTR and RTL). */}
+        <span
+          className="absolute -bottom-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-forest-600 text-on-accent text-[11px] font-bold tabular-nums flex items-center justify-center shadow-md ring-2 ring-surface-card"
+          aria-label={`${treesPlanted} עצים נשתלו`}
+        >
+          {treesPlanted}
+        </span>
+      </div>
+
+      {/* ── Info column ─────────────────────────────────────────────── */}
+      <div className="flex-1 min-w-0">
+
+        {/* Stage label + "X pts to next" */}
+        <div className="flex items-center justify-between mb-1.5">
+          <span className="text-[11px] font-semibold text-ink-100 tracking-wide">
+            {STAGE_LABELS[stage]}
+          </span>
+          <span className="text-[10px] tabular-nums">
+            {isMature ? (
+              <span className="text-forest-700 font-bold inline-flex items-center gap-1">מוכן לשתילה! <Emoji emoji="🎉" size={13} /></span>
+            ) : (
+              <span className="text-ink-300 font-semibold">{progressPct}%</span>
+            )}
+          </span>
+        </div>
+
+        {/* Progress bar — 0 → CYCLE_TARGET */}
+        <div className="relative h-2 rounded-full bg-surface-raised overflow-hidden mb-2">
+          <div
+            className={`h-full rounded-full transition-all duration-700 ${
+              isMature ? 'bg-forest-400' : 'bg-forest-600'
+            } ${barPulse ? 'animate-bar-pulse' : ''}`}
+            style={{ width: `${progressPct}%` }}
+          />
+          {/* Stage tick marks */}
+          {stageThresholds.slice(1).map((threshold) => {
+            const pct = (threshold / cycleTarget) * 100;
+            return (
+              <span
+                key={threshold}
+                className="absolute top-0 bottom-0 w-px bg-surface-card/60"
+                style={{ left: `${pct}%` }}
+              />
+            );
+          })}
+        </div>
+
+        {/* Total score — trees-planted count now lives in the badge above. */}
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs text-ink-300">ניקוד:</span>
+          {/* relative wrapper so the floating delta badge anchors to the score number */}
+          <span className="relative text-base text-ink-100 font-bold tabular-nums">
+            {totalScore}
+            {scoreAnim && (
+              <span
+                key={`delta-${scoreAnim.key}`}
+                aria-hidden="true"
+                className={`pointer-events-none absolute font-bold text-sm tabular-nums whitespace-nowrap ${
+                  scoreAnim.delta > 0
+                    ? 'text-forest-500 animate-score-float'
+                    : 'text-red-400 animate-score-flash-down'
+                }`}
+                style={{ left: `calc(50% + ${animOffset}px)`, top: 0 }}
+              >
+                {scoreAnim.delta > 0 ? `+${scoreAnim.delta}` : scoreAnim.delta}
+              </span>
+            )}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+
+  const statusCard = (
     <div
-      role="button"
-      tabIndex={0}
-      aria-label="פתח את החלקה שלי"
-      onClick={() => setFieldOpen(true)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          setFieldOpen(true);
-        }
-      }}
-      className="mb-3 rounded-2xl border border-surface-border bg-surface-card px-4 py-3 relative overflow-hidden cursor-pointer hover:border-forest-600/50 hover:bg-surface-card/80 transition-colors text-right"
+      {...(inline
+        ? {}
+        : {
+            role: 'button',
+            tabIndex: 0,
+            'aria-label': 'פתח את החלקה שלי',
+            onClick: () => setFieldOpen(true),
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setFieldOpen(true);
+              }
+            },
+          })}
+      className={
+        inline
+          ? 'shrink-0 rounded-2xl border border-surface-border bg-surface-card px-4 py-3 relative overflow-hidden text-right'
+          : 'mb-3 rounded-2xl border border-surface-border bg-surface-card px-4 py-3 relative overflow-hidden cursor-pointer hover:border-forest-600/50 hover:bg-surface-card/80 transition-colors text-right'
+      }
     >
 
       {/* ── First-time tooltip ─────────────────────────────────────────── */}
-      {showTooltip && (
+      {!inline && showTooltip && (
         <button
           type="button"
           onClick={(e) => {
@@ -393,95 +526,7 @@ export function TreeCard({
         </button>
       )}
 
-      <div className="flex items-center gap-3">
-
-        {/* ── Tree illustration (right in RTL — first in DOM) ─────────── */}
-        <div className="relative shrink-0 w-20 h-16">
-          <TreeSVGComponent />
-          {/* Water drops fall from above the tree canopy */}
-          {waterDrops.map((drop, i) => (
-            <span
-              key={drop.id}
-              className="water-drop"
-              style={{
-                top: '-2px',
-                left: `${drop.x}px`,
-                animationDelay: `${i * 0.1}s`,
-              }}
-            />
-          ))}
-          {/* Trees-planted badge — small circle pinned to the bottom-right
-              of the tree illustration (visually right in both LTR and RTL). */}
-          <span
-            className="absolute -bottom-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-forest-600 text-on-accent text-[11px] font-bold tabular-nums flex items-center justify-center shadow-md ring-2 ring-surface-card"
-            aria-label={`${treesPlanted} עצים נשתלו`}
-          >
-            {treesPlanted}
-          </span>
-        </div>
-
-        {/* ── Info column ─────────────────────────────────────────────── */}
-        <div className="flex-1 min-w-0">
-
-          {/* Stage label + "X pts to next" */}
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[11px] font-semibold text-ink-100 tracking-wide">
-              {STAGE_LABELS[stage]}
-            </span>
-            <span className="text-[10px] tabular-nums">
-              {isMature ? (
-                <span className="text-forest-700 font-bold inline-flex items-center gap-1">מוכן לשתילה! <Emoji emoji="🎉" size={13} /></span>
-              ) : (
-                <span className="text-ink-300 font-semibold">{progressPct}%</span>
-              )}
-            </span>
-          </div>
-
-          {/* Progress bar — 0 → CYCLE_TARGET */}
-          <div className="relative h-2 rounded-full bg-surface-raised overflow-hidden mb-2">
-            <div
-              className={`h-full rounded-full transition-all duration-700 ${
-                isMature ? 'bg-forest-400' : 'bg-forest-600'
-              } ${barPulse ? 'animate-bar-pulse' : ''}`}
-              style={{ width: `${progressPct}%` }}
-            />
-            {/* Stage tick marks */}
-            {stageThresholds.slice(1).map((threshold) => {
-              const pct = (threshold / cycleTarget) * 100;
-              return (
-                <span
-                  key={threshold}
-                  className="absolute top-0 bottom-0 w-px bg-surface-card/60"
-                  style={{ left: `${pct}%` }}
-                />
-              );
-            })}
-          </div>
-
-          {/* Total score — trees-planted count now lives in the badge above. */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-ink-300">ניקוד:</span>
-            {/* relative wrapper so the floating delta badge anchors to the score number */}
-            <span className="relative text-base text-ink-100 font-bold tabular-nums">
-              {totalScore}
-              {scoreAnim && (
-                <span
-                  key={`delta-${scoreAnim.key}`}
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute font-bold text-sm tabular-nums whitespace-nowrap ${
-                    scoreAnim.delta > 0
-                      ? 'text-forest-500 animate-score-float'
-                      : 'text-red-400 animate-score-flash-down'
-                  }`}
-                  style={{ left: `calc(50% + ${animOffset}px)`, top: 0 }}
-                >
-                  {scoreAnim.delta > 0 ? `+${scoreAnim.delta}` : scoreAnim.delta}
-                </span>
-              )}
-            </span>
-          </div>
-        </div>
-      </div>
+      {statusBody}
 
       {/* ── Plant button — appears only when mature ─────────────────── */}
       {isMature && (
@@ -498,6 +543,99 @@ export function TreeCard({
         </button>
       )}
     </div>
+  );
+
+  // ── Desktop: a slim "hero" strip above the habits — the phone card's
+  //    content (growing tree, stage, meter, score + plant button) on the
+  //    right, the plot itself open on the left. Kept low so the habits below
+  //    keep comfortable squares; it grows a little on taller screens.
+  if (inline) {
+    const grid = gridSizeFor(treesPlanted);
+    // Trim the plot's empty headroom: the field keeps FIELD_PAD_TOP of space
+    // above the plate for trees on the top cells. When those cells are empty
+    // it's just a gap, so we cut it (keeping 4 units above the highest tree
+    // or the plate's top corner) and the forest draws bigger in the same box.
+    // A tree is drawn as a 42-unit square lifted 88% above its cell point.
+    const center = gridCenter(grid);
+    const growingCell: [number, number] = growingPlacement
+      ? [center + growingPlacement.di, center + growingPlacement.dj]
+      : [center, center];
+    const topSum = Math.min(
+      growingCell[0] + growingCell[1],
+      ...resolvePlacementsForGrid(grid, treesPlanted, treePlacements, growingCell).map(
+        ([i, j]) => i + j,
+      ),
+    );
+    const highestTreeTop = FIELD_PAD_TOP + (topSum + 1) * FIELD_CELL_H - MATURE_PERIPHERY_SIZE * 0.88;
+    const crop = Math.max(0, Math.min(FIELD_PAD_TOP, highestTreeTop) - 4);
+    return (
+      <>
+        <section
+          className="shrink-0 rounded-2xl border border-surface-border bg-surface-card flex items-stretch overflow-hidden"
+          style={{ minHeight: 'clamp(92px, 15vh, 170px)' }}
+          aria-label="החלקה שלי"
+        >
+          <div className="w-[50%] max-w-[330px] shrink-0 flex flex-col justify-center gap-2 px-4 py-2.5">
+            {statusBody}
+            {isMature && plantingPhase === 'idle' && (
+              <button
+                type="button"
+                onClick={startPlanting}
+                className="w-full rounded-xl bg-forest-600 hover:bg-forest-500 active:scale-95 transition-all py-1.5 text-on-accent text-[13px] font-bold flex items-center justify-center gap-2 shadow-md btn-shimmer"
+              >
+                <Emoji emoji="🌍" size={14} />
+                <span>שתול את העץ שלך</span>
+              </button>
+            )}
+            {monthCapped && (
+              <p className="text-[10.5px] text-ink-300 leading-snug">
+                שתלת את כל 10 העצים של החודש — השתילה נפתחת שוב בחודש הבא.
+              </p>
+            )}
+          </div>
+          <div
+            className="relative flex-1 min-w-0"
+            style={{
+              background:
+                'radial-gradient(ellipse 70% 80% at 50% 60%, rgba(77,167,106,0.15), transparent 72%)',
+            }}
+            title="לחיצה ארוכה על עץ — כדי להזיז אותו בחלקה"
+          >
+            {/* Absolutely placed so the plot never makes the card taller:
+                its height follows the info column, its width the plate's
+                shape (capped by the space). */}
+            <div className="absolute inset-x-2 inset-y-0.5 flex items-center justify-center">
+              {/* The visible box is the plot minus the trimmed headroom; the
+                  full plot sits anchored to its bottom and the empty top is
+                  clipped away. */}
+              <div
+                className="relative h-full max-w-full overflow-hidden"
+                style={{ aspectRatio: `${plateW(grid)} / ${totalH(grid) - crop}` }}
+              >
+                <div className="absolute inset-x-0 bottom-0">
+                  <IsometricField
+                    treesPlanted={treesPlanted}
+                    currentStage={stage}
+                    placements={treePlacements}
+                    onPlacementsChange={isAnimating ? undefined : persistPlacements}
+                    growingPlacement={growingPlacement}
+                    onGrowingPlacementChange={isAnimating ? undefined : persistGrowing}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+        {plantingPhase === 'celebrating' && (
+          <BottomConfetti durationMs={PLANT_CELEBRATION_MS} />
+        )}
+      </>
+    );
+  }
+
+  return (
+    <>
+    {statusCard}
 
     {/* ── Field popup — full isometric plot of all the user's trees ── */}
     <TreeFieldModal
@@ -1468,7 +1606,7 @@ function writeGrowingPos(userId: string, p: TreePlacement | null) {
 // ── Planting flow (shared) ──────────────────────────────────────────────────
 // The "plant your tree" action (ledger insert + trees_planted bump + new
 // placement, with the confetti phase) and the drag-to-rearrange persistence.
-// Used by the phone popup (TreeFieldModal) and the desktop TreeHeroPanel.
+// Used by the phone popup (TreeFieldModal) and the desktop inline TreeCard.
 function useTreePlanting({
   userId,
   isMature,
@@ -1688,7 +1826,7 @@ function TreeFieldModal({
     };
   }, [open]);
 
-  // Planting flow + drag persistence — shared with the desktop TreeHeroPanel.
+  // Planting flow + drag persistence — shared with the desktop inline card.
   const {
     plantingPhase,
     startPlanting,
@@ -2049,208 +2187,3 @@ export function TreeFieldInline({
   );
 }
 
-// ============================================================================
-// TreeHeroPanel — the DESKTOP Habits screen's "החלקה שלי", always open on the
-// page (no popup). Info on the right (mission line, total score, trees
-// planted, growth stage + meter, the plant button when the tree is ripe) and
-// the live isometric plot on the left — draggable and plantable, exactly like
-// the phone popup. Height is set by the parent; the plot scales to fill it.
-// ============================================================================
-export function TreeHeroPanel({
-  totalScore,
-  v1Total,
-  v2Total,
-  userId,
-  scoreAnim,
-  ready = true,
-}: Props) {
-  const {
-    refresh,
-    treesPlanted,
-    treePlacements,
-    plantings,
-    loadPlantings,
-    monthCapped,
-    cycleTarget,
-    stageThresholds,
-    isMature,
-    stage,
-    progressPct,
-  } = useTreeState(userId, v1Total, v2Total);
-
-  const {
-    plantingPhase,
-    startPlanting,
-    growingPlacement,
-    persistGrowing,
-    persistPlacements,
-    isAnimating,
-  } = useTreePlanting({
-    userId,
-    isMature,
-    treesPlanted,
-    treePlacements,
-    cycleTarget,
-    onPlanted: async () => {
-      await Promise.all([refresh(), loadPlantings()]);
-    },
-  });
-
-  // Meter pulse when points come in (same cue as the phone card).
-  const [barPulse, setBarPulse] = useState(false);
-  const lastBarKeyRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!scoreAnim || scoreAnim.delta <= 0) return;
-    if (scoreAnim.key === lastBarKeyRef.current) return;
-    lastBarKeyRef.current = scoreAnim.key;
-    setBarPulse(true);
-    const t = setTimeout(() => setBarPulse(false), 650);
-    return () => clearTimeout(t);
-  }, [scoreAnim]);
-
-  // The plot keeps its natural shape: its box takes the panel's height and
-  // derives the width from the plate's aspect ratio (capped by the space).
-  const grid = gridSizeFor(treesPlanted);
-  const fieldAspect = `${plateW(grid)} / ${totalH(grid)}`;
-
-  if (!ready || plantings === null) {
-    return (
-      <section className="h-full rounded-3xl border border-surface-border bg-surface-card flex overflow-hidden">
-        <div className="w-[42%] p-5 space-y-3 animate-pulse">
-          <div className="h-3 w-20 rounded bg-surface-raised" />
-          <div className="h-4 w-48 rounded bg-surface-raised" />
-          <div className="h-8 w-28 rounded bg-surface-raised mt-6" />
-          <div className="h-2 w-full rounded-full bg-surface-raised mt-6" />
-        </div>
-        <div className="flex-1 m-4 rounded-2xl bg-surface-raised/60 animate-pulse" />
-      </section>
-    );
-  }
-
-  return (
-    <>
-      <section
-        className="h-full rounded-3xl border border-surface-border bg-surface-card flex overflow-hidden"
-        aria-label="החלקה שלי"
-      >
-        {/* ── Info (right in RTL) ──────────────────────────────────────── */}
-        <div className="w-[42%] min-w-[240px] max-w-[340px] shrink-0 flex flex-col justify-between gap-2 ps-5 pe-3 py-3.5">
-          <div>
-            <p className="text-[11px] font-semibold tracking-wide text-forest-500">
-              החלקה שלי
-            </p>
-            <h2 className="mt-1 text-[15px] leading-snug font-semibold text-ink-100">
-              על כל עץ דיגיטלי שתשתול כאן
-              <br />
-              ישתל עץ אמיתי באפריקה <Emoji emoji="🌱" size={15} />
-            </h2>
-          </div>
-
-          {/* Score + trees planted */}
-          <div className="flex items-end gap-6">
-            <div>
-              <div className="text-[11px] text-ink-300 mb-1">ניקוד כולל</div>
-              <div className="relative text-[30px] font-extrabold leading-none tabular-nums text-ink-100">
-                {totalScore.toLocaleString('he-IL')}
-                {scoreAnim && (
-                  <span
-                    key={`hero-delta-${scoreAnim.key}`}
-                    aria-hidden="true"
-                    className={`pointer-events-none absolute font-bold text-base tabular-nums whitespace-nowrap ${
-                      scoreAnim.delta > 0
-                        ? 'text-forest-500 animate-score-float'
-                        : 'text-red-400 animate-score-flash-down'
-                    }`}
-                    style={{ left: '50%', top: 0 }}
-                  >
-                    {scoreAnim.delta > 0 ? `+${scoreAnim.delta}` : scoreAnim.delta}
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="pb-0.5">
-              <div className="text-[11px] text-ink-300 mb-1">עצים שתולים</div>
-              <div className="inline-flex items-center gap-1.5 text-xl font-bold leading-none tabular-nums text-ink-100">
-                <Emoji emoji="🌳" size={18} />
-                {treesPlanted}
-              </div>
-            </div>
-          </div>
-
-          {/* Growth stage + meter, or the plant button once the tree is ripe */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-xs font-semibold text-ink-100">
-                {STAGE_LABELS[stage]}
-              </span>
-              {isMature ? (
-                <span className="text-[11px] font-bold text-forest-500 inline-flex items-center gap-1">
-                  מוכן לשתילה! <Emoji emoji="🎉" size={12} />
-                </span>
-              ) : (
-                <span className="text-[11px] font-semibold tabular-nums text-ink-300">
-                  {progressPct}%
-                </span>
-              )}
-            </div>
-            {isMature && plantingPhase === 'idle' ? (
-              <button
-                type="button"
-                onClick={startPlanting}
-                className="w-full h-9 rounded-xl bg-forest-500 hover:bg-forest-400 active:scale-[0.98] transition-all text-on-accent text-sm font-bold shadow-md flex items-center justify-center gap-1.5 btn-shimmer"
-              >
-                <Emoji emoji="🌍" size={15} />
-                <span>שתול את העץ שלך</span>
-              </button>
-            ) : (
-              <div className="relative h-2 rounded-full bg-surface-raised overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-700 ${
-                    isMature ? 'bg-forest-400' : 'bg-forest-600'
-                  } ${barPulse ? 'animate-bar-pulse' : ''}`}
-                  style={{ width: `${progressPct}%` }}
-                />
-                {stageThresholds.slice(1).map((threshold) => (
-                  <span
-                    key={threshold}
-                    className="absolute top-0 bottom-0 w-px bg-surface-card/60"
-                    style={{ left: `${(threshold / cycleTarget) * 100}%` }}
-                  />
-                ))}
-              </div>
-            )}
-            {monthCapped && (
-              <p className="mt-1.5 text-[10.5px] text-ink-300 leading-snug">
-                שתלת את כל 10 העצים של החודש — השתילה נפתחת שוב בחודש הבא.
-              </p>
-            )}
-          </div>
-        </div>
-
-        {/* ── The plot (left) ──────────────────────────────────────────── */}
-        <div
-          className="flex-1 min-w-0 flex items-center justify-center px-3 py-2"
-          style={{
-            background:
-              'radial-gradient(ellipse 70% 75% at 50% 58%, rgba(77,167,106,0.16), transparent 72%)',
-          }}
-        >
-          <div className="h-full max-w-full" style={{ aspectRatio: fieldAspect }}>
-            <IsometricField
-              treesPlanted={treesPlanted}
-              currentStage={stage}
-              placements={treePlacements}
-              onPlacementsChange={isAnimating ? undefined : persistPlacements}
-              growingPlacement={growingPlacement}
-              onGrowingPlacementChange={isAnimating ? undefined : persistGrowing}
-            />
-          </div>
-        </div>
-      </section>
-
-      {plantingPhase === 'celebrating' && (
-        <BottomConfetti durationMs={PLANT_CELEBRATION_MS} />
-      )}
-    </>
-  );
-}

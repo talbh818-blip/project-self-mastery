@@ -1,6 +1,6 @@
 // ============================================================================
 // habitGridParts — building blocks of the habit grid, shared by the phone
-// layout (screens/Habits.tsx) and the desktop layout (HabitsDesktop.tsx):
+// layout and the desktop layout (both in screens/Habits.tsx):
 // the drag-to-reorder list, the archive drop zone, the day cells and the
 // per-week cell-state calculation.
 // ============================================================================
@@ -105,15 +105,11 @@ export function SortableHabitList({
   onArchive,
   archiveZone,
   renderRow,
-  listClassName = 'space-y-2.5',
 }: {
   slots: SlotView[];
   onReorder: (orderedHabitIds: string[]) => Promise<void>;
   onArchive?: (habitId: string) => Promise<void>;
   archiveZone?: React.ReactNode;
-  /** Classes on the rows wrapper — the phone stacks cards with a gap, the
-   *  desktop table separates rows with hairlines. */
-  listClassName?: string;
   renderRow: (
     slot: SlotView,
     dragHandleRef: DragHandleRef,
@@ -170,7 +166,7 @@ export function SortableHabitList({
         items={slots.map((s) => s.habit!.id)}
         strategy={verticalListSortingStrategy}
       >
-        <div className={listClassName}>
+        <div className="space-y-2.5">
           {slots.map((slot) => (
             <SortableRow key={slot.habit!.id} id={slot.habit!.id}>
               {(dragHandleRef, dragListeners) =>
@@ -250,7 +246,6 @@ export function DayCell({
   note,
   onClick,
   onLongPress,
-  fill = false,
 }: {
   habit: Habit;
   mark: LogStatus | undefined;
@@ -273,9 +268,6 @@ export function DayCell({
   onClick: () => void;
   /** Long-press (500ms) opens the note popup. */
   onLongPress?: () => void;
-  /** Desktop table: fill the parent box (a wide rounded rectangle) instead
-   *  of the phone's square. */
-  fill?: boolean;
 }) {
   const isQuant = habit.is_quantitative;
 
@@ -452,9 +444,7 @@ export function DayCell({
       onPointerCancel={clearLp}
       onContextMenu={(e) => e.preventDefault()}
       disabled={disabled}
-      className={`relative w-full ${
-        fill ? 'h-full rounded-lg' : 'aspect-square rounded-md'
-      } flex items-center justify-center transition-colors select-none overflow-hidden ${
+      className={`relative w-full aspect-square rounded-md flex items-center justify-center transition-colors select-none overflow-hidden ${
         disabled ? 'opacity-50 cursor-default' : 'hover:brightness-110'
       }`}
       style={style}
@@ -482,7 +472,6 @@ export function MonthCell({
   isToday,
   future,
   onClick,
-  fill = false,
 }: {
   habit: Habit;
   date: Date;
@@ -491,8 +480,6 @@ export function MonthCell({
   isToday: boolean;
   future: boolean;
   onClick: () => void;
-  /** Desktop: fill the parent height instead of a square. */
-  fill?: boolean;
 }) {
   // Solid colored cell when marked, faint habit-color tint when empty.
   // X / auto_x render the same as a blank cell — past blanks already score
@@ -530,9 +517,7 @@ export function MonthCell({
       type="button"
       onClick={onClick}
       disabled={future}
-      className={`${
-        fill ? 'h-full rounded-md' : 'aspect-square rounded-[4px]'
-      } flex items-center justify-center transition-opacity ${
+      className={`aspect-square rounded-[4px] flex items-center justify-center transition-opacity ${
         future ? 'opacity-25 cursor-default' : 'hover:brightness-110'
       }`}
       style={{ backgroundColor: bg, border }}
