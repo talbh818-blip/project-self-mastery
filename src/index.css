@@ -348,6 +348,23 @@ html[data-theme="light"] {
   animation: modal-rise-in 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+/* Journal reader paging — the next entry slides in from the side it came
+ * from (RTL: older from the left, newer from the right), Photos-style. */
+@keyframes journal-in-from-left {
+  0%   { opacity: 0; transform: translateX(-56px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+@keyframes journal-in-from-right {
+  0%   { opacity: 0; transform: translateX(56px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+.animate-journal-in-from-left {
+  animation: journal-in-from-left 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.animate-journal-in-from-right {
+  animation: journal-in-from-right 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 @keyframes modal-fall-out {
   0%   { opacity: 1; transform: translateY(0)    scale(1); }
   100% { opacity: 0; transform: translateY(14px) scale(0.97); }

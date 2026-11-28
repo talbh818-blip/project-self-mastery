@@ -28,6 +28,8 @@ export type JournalRow = {
   icon: string | null;
   content: unknown;
   updated_at: string;
+  /** Starred in the reader (migration 0058). */
+  is_favorite?: boolean;
 };
 
 export type JournalItem = {
@@ -49,6 +51,9 @@ export type JournalItem = {
   kind: string;
   /** Lower-cased flattened text — the search haystack. */
   searchText: string;
+  favorite: boolean;
+  /** Storage paths of the entry's images, in document order. */
+  images: string[];
 };
 
 export type JournalMonth = {
@@ -83,7 +88,7 @@ export const HEB_MONTHS = [
 const HEB_WEEKDAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
 
 export const KIND_LABEL: Record<VisionScope, string> = {
-  daily: 'יומן',
+  daily: 'יומי · journaling',
   weekly: 'חזון שבועי',
   monthly: 'חזון חודשי',
   yearly: 'חזון שנתי',
@@ -165,7 +170,22 @@ function toItem(row: JournalRow): JournalItem | null {
     title,
     kind: KIND_LABEL[scope],
     searchText: `${title} ${visionPreviewText(row.content, 1_000_000)}`.toLowerCase(),
+    favorite: row.is_favorite === true,
+    images: imagePaths(row.content),
   };
+}
+
+/** Every `visionImage` storage path in a Tiptap document, in order. */
+export function imagePaths(content: unknown): string[] {
+  const out: string[] = [];
+  const walk = (n: unknown): void => {
+    if (!n || typeof n !== 'object') return;
+    const x = n as { type?: string; attrs?: { path?: unknown }; content?: unknown[] };
+    if (x.type === 'visionImage' && typeof x.attrs?.path === 'string') out.push(x.attrs.path);
+    if (Array.isArray(x.content)) x.content.forEach(walk);
+  };
+  walk(content);
+  return out;
 }
 
 /** All written rows → flat item list, newest first (same order the screen and
@@ -173,7 +193,8 @@ function toItem(row: JournalRow): JournalItem | null {
 export function toJournalItems(rows: JournalRow[]): JournalItem[] {
   const items: JournalItem[] = [];
   for (const r of rows) {
-    if (isVisionContentEmpty(r.content)) continue;
+    // A photo-only entry (e.g. a scanned notebook page) still counts.
+    if (isVisionContentEmpty(r.content) && imagePaths(r.content).length === 0) continue;
     const it = toItem(r);
     if (it) items.push(it);
   }
