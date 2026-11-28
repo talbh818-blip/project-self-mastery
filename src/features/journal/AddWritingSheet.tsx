@@ -2,9 +2,9 @@
 // AddWritingSheet — "הוסף כתיבה": bring writing from ANY date into the journal
 // (the goal: move every old notebook in, comfortably, mostly by voice).
 // ----------------------------------------------------------------------------
-//   • Top, centred and small (owner's call, 28.11.2026): three free-text
-//     fields יום · חודש · שנה (month may be a number or a Hebrew name; typing
-//     "28 11 2020" into the day field fills all three), and beside them a
+//   • Top, centred and small (owner's call, 28.11.2026): ONE plain date box —
+//     just type the digits, the slashes appear by themselves ("28/11/2020";
+//     `maskDate`), and beside it a
 //     dropdown for the kind — יומי · journaling (default) / חזון שבועי /
 //     חודשי / שנתי. One small line under them shows the date it understood
 //     and the period it will be filed under ("שבוע 22–28 בנובמבר 2020").
@@ -19,7 +19,7 @@
 //   • A draft is saved continuously on this device — closing loses nothing.
 //   • Writing on a date that already has an entry is ADDED at its end.
 // ============================================================================
-import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -52,11 +52,11 @@ const KINDS: VisionScope[] = ['daily', 'weekly', 'monthly', 'yearly'];
 
 type Img = { path: string; width: number; height: number };
 type Draft = {
-  day: string;
-  month: string;
-  year: string;
-  /** v1 drafts kept the date as one string. */
-  dateText?: string;
+  dateText: string;
+  /** A short-lived version kept the date in three fields. */
+  day?: string;
+  month?: string;
+  year?: string;
   scope: VisionScope;
   text: string;
   images: Img[];
@@ -107,23 +107,25 @@ export function parseDateInput(input: string, today = new Date()): Date | null {
   return date;
 }
 
-/** "נובמבר" / "בנובמבר" / "נוב" → 11 (0 = not a month name). */
-function monthFromName(s: string): number {
-  const t = s.trim().replace(/^ב(?=\S{3})/, '');
-  if (t.length < 3) return 0;
-  const i = HEB_MONTHS.findIndex((m) => m === t || m.startsWith(t));
-  return i + 1;
-}
-
-/** The three date fields → a date (empty year = this year). */
-export function dateFromParts(day: string, month: string, year: string, today = new Date()): Date | null {
-  const d = day.trim();
-  const mt = month.trim();
-  const y = year.trim();
-  if (!/^\d{1,2}$/.test(d) || !mt || (y && !/^\d{2,4}$/.test(y))) return null;
-  const m = /^\d{1,2}$/.test(mt) ? Number(mt) : monthFromName(mt);
-  if (!m) return null;
-  return parseDateInput(`${d} ${m}${y ? ` ${y}` : ''}`, today);
+/** The plain way to type a date: digits only, the slashes appear by
+ *  themselves → "28/11/2020". A typed separator ends a part early ("3/5"). */
+export function maskDate(raw: string): string {
+  const parts = ['', '', ''];
+  let f = 0;
+  for (const ch of raw) {
+    if (/\d/.test(ch)) {
+      if (f < 2 && parts[f].length === 2) f++;
+      if (f === 2 && parts[2].length >= 4) break;
+      parts[f] += ch;
+    } else if (/[\s./\-,\\]/.test(ch) && f < 2 && parts[f]) {
+      f++;
+    }
+  }
+  const endsSep = /[\s./\-,\\]$/.test(raw) && f > 0 && !parts[f];
+  let out = parts[0];
+  if (parts[1] || parts[2] || (f >= 1 && endsSep)) out += `/${parts[1]}`;
+  if (parts[2] || (f >= 2 && endsSep)) out += `/${parts[2]}`;
+  return out;
 }
 
 function periodLabel(scope: VisionScope, key: string): string {
@@ -173,20 +175,11 @@ export function AddWritingSheet({
   onClose: () => void;
   onSaved: (scope: VisionScope, periodKey: string, change: WritingChange, keepOpen: boolean) => void;
 }) {
-  const [day, setDay] = useState('');
-  const dayRef = useRef<HTMLInputElement>(null);
+  const [dateText, setDateText] = useState('');
+  const dateRef = useRef<HTMLInputElement>(null);
   /** "נשמר ✓ …" after "שמור והבא" — cleared as soon as the next one starts. */
   const [savedNote, setSavedNote] = useState<string | null>(null);
-  const [month, setMonth] = useState('');
-  const [year, setYear] = useState('');
-  const monthRef = useRef<HTMLInputElement>(null);
-  const yearRef = useRef<HTMLInputElement>(null);
   const [scope, setScope] = useState<VisionScope>('daily');
-  const setDateParts = (dt: Date) => {
-    setDay(String(dt.getDate()));
-    setMonth(String(dt.getMonth() + 1));
-    setYear(String(dt.getFullYear()));
-  };
   const [text, setText] = useState('');
   const [images, setImages] = useState<Img[]>([]);
   const [uploading, setUploading] = useState(0);
@@ -211,13 +204,9 @@ export function AddWritingSheet({
       const raw = localStorage.getItem(draftKey(uid));
       if (raw) {
         const d = JSON.parse(raw) as Partial<Draft>;
-        const old = d.day === undefined && d.dateText ? parseDateInput(d.dateText) : null;
-        if (old) setDateParts(old);
-        else {
-          setDay(d.day ?? '');
-          setMonth(d.month ?? '');
-          setYear(d.year ?? '');
-        }
+        setDateText(
+          maskDate(d.dateText ?? [d.day, d.month, d.year].filter(Boolean).join('/')),
+        );
         setScope(d.scope ?? 'daily');
         setText(d.text ?? '');
         setImages(Array.isArray(d.images) ? d.images : []);
@@ -232,10 +221,10 @@ export function AddWritingSheet({
     if (!open || !loadedRef.current) return;
     const t = window.setTimeout(() => {
       try {
-        if (!day && !month && !year && !text && images.length === 0) {
+        if (!dateText && !text && images.length === 0) {
           localStorage.removeItem(draftKey(uid));
         } else {
-          const draft: Draft = { day, month, year, scope, text, images };
+          const draft: Draft = { dateText, scope, text, images };
           localStorage.setItem(draftKey(uid), JSON.stringify(draft));
         }
       } catch {
@@ -243,7 +232,7 @@ export function AddWritingSheet({
       }
     }, 400);
     return () => window.clearTimeout(t);
-  }, [open, uid, day, month, year, scope, text, images]);
+  }, [open, uid, dateText, scope, text, images]);
 
   // ── Sentence checking (batched) ───────────────────────────────────────
   const queue = useRef<Sentence[]>([]);
@@ -332,8 +321,8 @@ export function AddWritingSheet({
   };
 
   // ── Derived ───────────────────────────────────────────────────────────
-  const date = useMemo(() => dateFromParts(day, month, year), [day, month, year]);
-  const dateTyped = !!(day.trim() || month.trim() || year.trim());
+  const date = useMemo(() => parseDateInput(dateText), [dateText]);
+  const dateTyped = !!dateText.trim();
   const periodKey = date ? getPeriodKey(scope, date) : null;
   const existing = useMemo(() => {
     if (!periodKey) return null;
@@ -350,52 +339,6 @@ export function AddWritingSheet({
 
   const canSave = !!periodKey && (text.trim().length > 0 || images.length > 0) && !saving && uploading === 0;
 
-  // ── Date fields ───────────────────────────────────────────────────────
-  // Day: "28 11 2020" / "28.11.20" / "היום" typed here fills all three; two
-  // digits (or "28.") jump on to the month, and the month likewise to the year.
-  const onDay = (v: string) => {
-    const t = v.trim();
-    if (/\d[\s./\-,\\]+\d/.test(t) || t === 'היום' || t === 'אתמול') {
-      const dt = parseDateInput(t);
-      if (dt) {
-        setDateParts(dt);
-        return;
-      }
-    }
-    if (/^\d{3,}$/.test(t)) {
-      // "28112020" typed fast / pasted → 28 · 11 · 2020.
-      setDay(t.slice(0, 2));
-      onMonth(t.slice(2));
-      if (t.length < 4) monthRef.current?.focus(); // "281" → month still open
-      return;
-    }
-    const end = /^(\d{1,2})[\s./\-,\\]$/.exec(v);
-    if (end) {
-      setDay(end[1]);
-      monthRef.current?.focus();
-      return;
-    }
-    setDay(v);
-    if (/^\d{2}$/.test(t)) monthRef.current?.focus();
-  };
-  const onMonth = (v: string) => {
-    const t = v.trim();
-    if (/^\d{3,}$/.test(t)) {
-      setMonth(t.slice(0, 2));
-      setYear(t.slice(2, 6));
-      yearRef.current?.focus();
-      return;
-    }
-    const end = /^(\d{1,2})[\s./\-,\\]$/.exec(v);
-    if (end) {
-      setMonth(end[1]);
-      yearRef.current?.focus();
-      return;
-    }
-    setMonth(v);
-    if (/^\d{2}$/.test(t)) yearRef.current?.focus();
-  };
-
   // ── Actions ───────────────────────────────────────────────────────────
   const close = () => {
     dictation.stop();
@@ -403,8 +346,8 @@ export function AddWritingSheet({
   };
 
   /** `next` = "שמור והבא": stay open for the next notebook entry — text
-   *  cleared, kind + month + year kept, the day field focused, and the
-   *  read-aloud keeps going if it was on. */
+   *  cleared, kind kept, the date box focused with its text selected (just
+   *  type the next date over it), and the read-aloud keeps going if it was on. */
   const save = async (next = false) => {
     if (!canSave || !periodKey) return;
     const wasListening = dictation.listening;
@@ -437,16 +380,13 @@ export function AddWritingSheet({
       setSentences([]);
       const change = { title, before: existing ? existing.content : null, after: content };
       if (next) {
-        setDay('');
         setSavedNote(`נשמר ✓ ${title}`);
         onSaved(scope, periodKey, change, true);
-        requestAnimationFrame(() => dayRef.current?.focus());
+        requestAnimationFrame(() => dateRef.current?.select());
         if (wasListening) dictation.start();
         return;
       }
-      setDay('');
-      setMonth('');
-      setYear('');
+      setDateText('');
       setScope('daily');
       onSaved(scope, periodKey, change, false);
     } catch (err) {
@@ -459,8 +399,8 @@ export function AddWritingSheet({
 
   // The "נשמר ✓" note goes away once the next entry is under way.
   useEffect(() => {
-    if (text || day) setSavedNote(null);
-  }, [text, day]);
+    if (text) setSavedNote(null);
+  }, [text]);
 
   const addImages = async (files: FileList | null) => {
     if (!files?.length) return;
@@ -533,35 +473,24 @@ export function AddWritingSheet({
         {/* Body */}
         <div data-scroll-root dir="ltr" className="flex-1 overflow-y-auto vision-feed-scroll">
           <div dir="rtl" className="px-5 py-4 space-y-4">
-            {/* Date (small, centred: יום · חודש · שנה) + the kind beside it */}
+            {/* Date — one plain box, digits only (slashes come by themselves) —
+                and the kind beside it, small and centred. */}
             <section className="flex flex-col items-center">
               <div className="flex items-center justify-center gap-2.5 flex-wrap">
-                <div className="flex items-center gap-1.5" role="group" aria-label="תאריך">
-                  <DatePart
-                    ref={dayRef}
-                    value={day}
-                    onChange={onDay}
-                    placeholder="יום"
-                    width="w-14"
+                <label className="flex items-center gap-2">
+                  <span className="text-[13px] font-medium text-ink-300">תאריך</span>
+                  <input
+                    ref={dateRef}
+                    value={dateText}
+                    onChange={(e) => setDateText(maskDate(e.target.value))}
+                    onFocus={(e) => e.target.select()}
+                    placeholder="28/11/2020"
                     inputMode="numeric"
+                    dir="ltr"
                     autoFocus
+                    className="w-36 h-10 rounded-xl bg-surface-base/60 border border-surface-border px-3 text-center text-[16px] text-ink-100 tabular-nums tracking-wide placeholder:text-ink-500 focus:outline-none focus:border-forest-700/60"
                   />
-                  <DatePart
-                    ref={monthRef}
-                    value={month}
-                    onChange={onMonth}
-                    placeholder="חודש"
-                    width="w-[5.5rem]"
-                  />
-                  <DatePart
-                    ref={yearRef}
-                    value={year}
-                    onChange={(v) => setYear(v.replace(/\D/g, '').slice(0, 4))}
-                    placeholder="שנה"
-                    width="w-[4.5rem]"
-                    inputMode="numeric"
-                  />
-                </div>
+                </label>
                 <KindMenu value={scope} onChange={setScope} />
               </div>
               <p
@@ -585,7 +514,7 @@ export function AddWritingSheet({
                     )}
                   </>
                 ) : dateTyped ? (
-                  'לא הבנתי את התאריך — יום, חודש (מספר או שם) ושנה'
+                  'יום/חודש/שנה — למשל 28/11/2020'
                 ) : (
                   ''
                 )}
@@ -804,33 +733,6 @@ export function AddWritingSheet({
     </div>
   );
 }
-
-/** One small, centred date field (יום / חודש / שנה). */
-const DatePart = forwardRef<
-  HTMLInputElement,
-  {
-    value: string;
-    onChange: (v: string) => void;
-    placeholder: string;
-    width: string;
-    inputMode?: 'numeric' | 'text';
-    autoFocus?: boolean;
-  }
->(function DatePart({ value, onChange, placeholder, width, inputMode = 'text', autoFocus }, ref) {
-  return (
-    <input
-      ref={ref}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      onFocus={(e) => e.target.select()}
-      placeholder={placeholder}
-      aria-label={placeholder}
-      inputMode={inputMode}
-      autoFocus={autoFocus}
-      className={`${width} h-10 rounded-xl bg-surface-base/60 border border-surface-border px-2 text-center text-[15px] text-ink-100 tabular-nums placeholder:text-ink-500 focus:outline-none focus:border-forest-700/60`}
-    />
-  );
-});
 
 /** The kind dropdown beside the date — יומי · journaling by default. */
 function KindMenu({ value, onChange }: { value: VisionScope; onChange: (k: VisionScope) => void }) {
