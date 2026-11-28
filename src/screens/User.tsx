@@ -1,10 +1,12 @@
 // ============================================================================
 // User screen — personal control center.
-// Compact top card (avatar + display name + quick action buttons), privacy
-// settings, directory of other active users, legal links, and sign-out.
+// Compact top card (avatar + display name + quick action buttons), the
+// settings group (notifications — formerly the "פיצ'רים" tab — and the Google
+// Docs journal backup), privacy settings, directory of other active users,
+// legal links, and sign-out.
 // ============================================================================
-import { useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   UserCircle,
   Camera,
@@ -16,6 +18,7 @@ import {
   ChevronLeft,
   Download,
   RefreshCw,
+  Bell,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useCurrentProfile } from '../features/admin/ProfileContext';
@@ -28,6 +31,17 @@ import { InstallSheet } from '../features/user/InstallSheet';
 import { PrivacyInline } from '../features/user/PrivacyInline';
 import { UsersDirectory } from '../features/user/UsersDirectory';
 import type { Theme } from '../features/admin/types';
+import { useFeatureActive } from '../features/settings/featureFlags';
+import {
+  fetchReminders,
+  getCachedReminders,
+} from '../features/notifications/reminders';
+import { useGoogleDocs } from '../features/journal/gdocs';
+import {
+  DocsGlyph,
+  GoogleDocsSheet,
+  relativeTime,
+} from '../features/journal/GoogleDocsSheet';
 
 export function User() {
   const { user, signOut } = useAuth();
@@ -38,6 +52,7 @@ export function User() {
   const [ticketOpen, setTicketOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { canInstall, installed, isIOS, promptInstall } = useInstallPrompt();
 
@@ -177,6 +192,11 @@ export function User() {
         </div>
       </div>
 
+      {/* Settings group — phone notifications (their full settings live on
+          /user/notifications) + the Google Docs journal backup. Each row shows
+          its live status so the user sees at a glance what's on. */}
+      <SettingsGroup onOpenDocs={() => setDocsOpen(true)} />
+
       {/* Thin habits-privacy row (vision is always private, so not shown) */}
       <PrivacyInline />
 
@@ -215,6 +235,7 @@ export function User() {
 
       <EditDetailsSheet open={editOpen} onClose={() => setEditOpen(false)} />
       <TicketSheet open={ticketOpen} onClose={() => setTicketOpen(false)} />
+      <GoogleDocsSheet open={docsOpen} onClose={() => setDocsOpen(false)} />
       <InstallSheet
         open={installOpen}
         isIOS={isIOS}
@@ -222,6 +243,120 @@ export function User() {
         onClose={() => setInstallOpen(false)}
       />
     </section>
+  );
+}
+
+function SettingsGroup({ onOpenDocs }: { onOpenDocs: () => void }) {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const uid = user?.id ?? null;
+  const notifOn = useFeatureActive('notifications');
+  const gdocs = useGoogleDocs();
+
+  // How many reminders are switched on — painted from the session cache, then
+  // revalidated, so the subtitle is meaningful ("3 תזכורות פעילות").
+  const [activeReminders, setActiveReminders] = useState<number | null>(() => {
+    const c = uid ? getCachedReminders(uid) : null;
+    return c ? c.filter((r) => r.enabled).length : null;
+  });
+  useEffect(() => {
+    let cancelled = false;
+    fetchReminders()
+      .then((list) => {
+        if (!cancelled) setActiveReminders(list.filter((r) => r.enabled).length);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const notifSubtitle = !notifOn
+    ? 'תזכורות יזומות להרגלים — ימים ושעות לבחירתך'
+    : activeReminders === null
+      ? 'פעיל'
+      : activeReminders === 0
+        ? 'פעיל · עוד אין תזכורות'
+        : activeReminders === 1
+          ? 'תזכורת אחת פעילה'
+          : `${activeReminders} תזכורות פעילות`;
+
+  const docsConnected = gdocs.status?.connected === true;
+  const docsSubtitle = docsConnected
+    ? gdocs.status?.lastSyncedAt
+      ? `מגובה · עודכן ${relativeTime(gdocs.status.lastSyncedAt)}`
+      : 'מחובר'
+    : 'עותק חי של כל היומן במסמך בדרייב שלך';
+
+  return (
+    <div className="bg-surface-card rounded-2xl overflow-hidden">
+      <SettingRow
+        onClick={() => navigate('/user/notifications')}
+        icon={
+          <span className="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-500 flex items-center justify-center">
+            <Bell size={18} />
+          </span>
+        }
+        label="התראות לטלפון"
+        subtitle={notifSubtitle}
+        on={notifOn}
+      />
+      <Divider />
+      <SettingRow
+        onClick={onOpenDocs}
+        icon={
+          <span className="w-9 h-9 rounded-xl bg-[#4285F4]/12 flex items-center justify-center">
+            <DocsGlyph size={20} />
+          </span>
+        }
+        label="גיבוי יומן ל-Google Docs"
+        subtitle={docsSubtitle}
+        on={docsConnected}
+      />
+    </div>
+  );
+}
+
+function SettingRow({
+  onClick,
+  icon,
+  label,
+  subtitle,
+  on,
+}: {
+  onClick: () => void;
+  icon: React.ReactNode;
+  label: string;
+  subtitle: string;
+  on: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="w-full flex items-center gap-3 px-4 py-3 text-right hover:bg-surface-raised/40 transition-colors"
+    >
+      <span className="shrink-0">{icon}</span>
+      <span className="flex-1 min-w-0">
+        <span className="flex items-center gap-2">
+          <span className="text-sm font-medium text-ink-100">{label}</span>
+          <span
+            className={`inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+              on ? 'bg-forest-700/20 text-forest-400' : 'bg-surface-raised text-ink-300'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${on ? 'bg-forest-400' : 'bg-ink-300/70'}`}
+            />
+            {on ? 'פעיל' : 'כבוי'}
+          </span>
+        </span>
+        <span className="block text-[11.5px] text-ink-300 mt-0.5 truncate">
+          {subtitle}
+        </span>
+      </span>
+      <ChevronLeft size={16} className="text-ink-500 shrink-0" />
+    </button>
   );
 }
 

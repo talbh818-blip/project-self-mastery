@@ -7,6 +7,10 @@
 import { supabase } from '../../lib/supabase';
 import type { VisionScope } from './period';
 import type { VisionEntry } from './queries';
+import { requestGoogleDocsSync } from '../journal/gdocs';
+
+// Every successful write pings the (debounced) Google Docs mirror — a no-op for
+// users who never linked a doc. Lives here so EVERY writer is covered.
 
 export async function upsertVisionEntry(
   userId: string,
@@ -29,6 +33,7 @@ export async function upsertVisionEntry(
     .single();
 
   if (error) throw error;
+  requestGoogleDocsSync();
   return data as VisionEntry;
 }
 
@@ -58,6 +63,7 @@ export async function updateVisionEntryIcon(
     .single();
 
   if (error) throw error;
+  requestGoogleDocsSync();
   return data as VisionEntry;
 }
 
@@ -87,5 +93,6 @@ export async function updateVisionEntryDate(
     .single();
 
   if (error) throw error;
+  requestGoogleDocsSync();
   return data as VisionEntry;
 }

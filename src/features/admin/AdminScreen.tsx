@@ -9,7 +9,6 @@ import {
   Clock,
   Users,
   MessageSquare,
-  PlayCircle,
   HelpCircle,
   KanbanSquare,
   Calculator,
@@ -26,7 +25,6 @@ import {
 } from './queries';
 import type { Profile } from './types';
 import { CompassLoader } from '../../components/CompassLoader';
-import { CourseAdminPanel } from './CourseAdminPanel';
 import { FeedbackAdminPanel } from './FeedbackAdminPanel';
 import { VisionQuestionsAdminPanel } from './VisionQuestionsAdminPanel';
 import { DevBoardAdminPanel } from './DevBoardAdminPanel';
@@ -40,7 +38,7 @@ type Row = {
   activity: UserActivity | null;
 };
 
-type AdminTab = 'users' | 'feedback' | 'course' | 'questions' | 'scoring' | 'dev';
+type AdminTab = 'users' | 'feedback' | 'questions' | 'scoring' | 'dev';
 
 // In-session cache of the loaded user rows so navigating away from /admin and
 // back repaints instantly instead of flashing the loader. Memory-only (admin
@@ -73,7 +71,7 @@ export function AdminScreen() {
   // Open feedback/support ticket count — drives the red badge on the "פידבק"
   // nav item so the owner sees waiting messages without leaving the tab.
   const { openTickets } = useOpenTickets();
-  // Same desktop/mobile toggle Vision + Course use (bottom-nav "מחשב / נייד").
+  // Same desktop/mobile toggle Vision uses (bottom-nav "מחשב / נייד").
   // Desktop → wide two-column dashboard with a right sidebar; mobile → a
   // phone-width column (like the "משתמש" screen) with a horizontal top nav, so
   // the owner can preview both widths on one screen.
@@ -184,7 +182,6 @@ export function AdminScreen() {
 
   const content = (
     <>
-      {tab === 'course' && <CourseAdminPanel />}
       {tab === 'feedback' && <FeedbackAdminPanel />}
       {tab === 'questions' && <VisionQuestionsAdminPanel />}
       {tab === 'scoring' && <ScoringDocPanel />}
@@ -292,7 +289,6 @@ export function AdminScreen() {
 const SIDE_ITEMS: { id: AdminTab; label: string; icon: LucideIcon }[] = [
   { id: 'users', label: 'משתמשים', icon: Users },
   { id: 'feedback', label: 'פידבק', icon: MessageSquare },
-  { id: 'course', label: 'קורס', icon: PlayCircle },
   { id: 'questions', label: 'שאלות', icon: HelpCircle },
   { id: 'scoring', label: 'ניקוד', icon: Calculator },
   { id: 'dev', label: 'פיתוח', icon: KanbanSquare },

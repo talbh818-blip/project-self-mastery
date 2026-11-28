@@ -14,20 +14,21 @@ import { useReminderScheduler } from '../features/notifications/delivery';
 
 // Routes where the brand header (compass + app name) is hidden. Content-dense
 // screens omit it to claim the vertical space — Habits (home), Vision (the
-// journaling pyramid + year map) and Features (its own title + view switcher).
-// Admin renders its own brand at the top of its right-hand sidebar, so it drops
-// the global header too. Other screens keep it for app identity.
+// journaling pyramid + year map), Journal (its own sticky title + timeline
+// scrubber) and the notifications settings (its own back-header). Admin renders
+// its own brand at the top of its right-hand sidebar, so it drops the global
+// header too. Other screens keep it for app identity.
 const HIDE_BRAND_HEADER_ON: ReadonlySet<string> = new Set([
   '/',
   '/vision',
-  '/features',
-  '/features/notifications',
+  '/journal',
+  '/user/notifications',
   '/admin',
 ]);
 
 export function Layout() {
-  // The shell consumes the layout-mode context (for the Course desktop
-  // app-shell), so the provider must wrap it — hence the split into LayoutShell.
+  // The shell consumes the layout-mode context (wide desktop routes), so the
+  // provider must wrap it — hence the split into LayoutShell.
   return (
     <ProfileProvider>
       <ThemeProvider>
@@ -50,37 +51,27 @@ function LayoutShell() {
   const { mode } = useVisionLayoutPref();
 
   // App-wide notification scheduler — fires reminders (configured on the
-  // "פיצ'רים" screen) at their chosen day/time while the app is open. Lives
+  // "משתמש" → התראות) at their chosen day/time while the app is open. Lives
   // here so it runs on every tab, not only the Habits screen.
   useReminderScheduler();
 
-  // Course desktop is a FIXED app-shell: the page itself never scrolls; only the
-  // book rail (and, if a book has many videos, the video column) scrolls
-  // internally. Clamp the whole shell to the viewport height and disable page
-  // scroll. Mobile course (and every other screen) keeps the normal document
-  // scroll. Only the actual desktop MODE triggers this — a wide viewport left in
-  // "נייד" mode still scrolls like a phone.
-  const fixedShell = pathname === '/course' && mode === 'desktop';
-
-  // The brand header (compass + app name) is hidden on the content-dense Habits
-  // and Vision screens — and on the Course desktop app-shell, which claims the
-  // full height for the book rail. Mobile Course still shows it.
+  // The brand header (compass + app name) is hidden on the content-dense
+  // screens listed above.
   // Admin is a special case: DESKTOP renders the brand inside its own sidebar,
   // so it drops the global header — but MOBILE admin has a horizontal top nav
   // (no room for the brand), so it shows the global header like every other
   // mobile screen.
   const adminMobile = pathname === '/admin' && mode === 'mobile';
-  const showBrandHeader =
-    (!HIDE_BRAND_HEADER_ON.has(pathname) || adminMobile) && !fixedShell;
-  // Vision ships a wide desktop layout; the Course desktop layout is wide too.
-  // Admin is a two-column dashboard (right sidebar + content) — but only in
-  // DESKTOP mode; in mobile mode it narrows to phone width (max-w-md, like every
-  // other screen) so the owner can preview the mobile look via the nav toggle.
-  // Give the wide routes the FULL width so they can use the whole viewport; each
-  // re-constrains its own inner layout, so phones are unaffected.
+  const showBrandHeader = !HIDE_BRAND_HEADER_ON.has(pathname) || adminMobile;
+  // Vision and Journal ship wide desktop layouts. Admin is a two-column
+  // dashboard (right sidebar + content) — but only in DESKTOP mode; in mobile
+  // mode it narrows to phone width (max-w-md, like every other screen) so the
+  // owner can preview the mobile look via the nav toggle. Give the wide routes
+  // the FULL width; each re-constrains its own inner layout, so phones are
+  // unaffected.
   const wideContainer =
     pathname === '/vision' ||
-    pathname === '/course' ||
+    (pathname === '/journal' && mode === 'desktop') ||
     (pathname === '/admin' && mode === 'desktop');
 
   // Admin desktop goes edge-to-edge (no horizontal padding) so the section nav
@@ -100,13 +91,6 @@ function LayoutShell() {
   //   - a short timeout elapses (failsafe against bouncing forever).
   // This handles async content loads that grow the page after mount.
   useLayoutEffect(() => {
-    // The fixed app-shell can't scroll at all — keep it parked at the top so the
-    // header stays put and never re-applies the past-header scroll below.
-    if (fixedShell) {
-      window.scrollTo({ top: 0, left: 0 });
-      return;
-    }
-
     // When the brand header isn't rendered, there's nothing to scroll past.
     if (!showBrandHeader) {
       window.scrollTo({ top: 0, left: 0 });
@@ -157,13 +141,11 @@ function LayoutShell() {
       ro.disconnect();
       window.clearTimeout(stopTimer);
     };
-  }, [pathname, showBrandHeader, fixedShell]);
+  }, [pathname, showBrandHeader]);
 
   return (
     <div
-      className={`flex flex-col bg-surface-base ${
-        fixedShell ? 'h-screen overflow-hidden' : 'min-h-screen'
-      }`}
+      className="flex flex-col bg-surface-base min-h-screen"
     >
       {showBrandHeader && (
         <header ref={headerRef} className="bg-surface-base">
@@ -186,9 +168,7 @@ function LayoutShell() {
         } ${
           wideContainer ? 'max-w-none' : 'max-w-md'
         } ${
-          fixedShell
-            ? 'overflow-hidden'
-            : visionDesktop
+          visionDesktop
               ? 'min-h-screen pb-20'
               : 'pb-24 min-h-screen'
         }`}

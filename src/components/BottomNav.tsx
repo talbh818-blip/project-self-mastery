@@ -1,9 +1,8 @@
 import { NavLink } from 'react-router-dom';
 import {
   Target,
-  Sparkles,
   BookOpen,
-  PlayCircle,
+  NotebookText,
   UserCircle,
   ShieldEllipsis,
   type LucideIcon,
@@ -24,9 +23,8 @@ type NavItem = {
 
 const BASE_ITEMS: NavItem[] = [
   { to: '/', label: 'הרגלים', icon: Target, end: true },
-  { to: '/features', label: 'פיצ\'רים', icon: Sparkles },
   { to: '/vision', label: 'חזון', icon: BookOpen },
-  { to: '/course', label: 'קורס', icon: PlayCircle },
+  { to: '/journal', label: 'יומן', icon: NotebookText },
   { to: '/user', label: 'משתמש', icon: UserCircle },
 ];
 
