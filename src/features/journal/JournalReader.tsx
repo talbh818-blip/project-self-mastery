@@ -117,18 +117,20 @@ export function JournalReader({
       aria-modal="true"
       aria-label={item.title}
     >
+      {/* The side arrows hug the popup (a few px from its edges). */}
+      <div className="relative w-full sm:max-w-3xl">
       <SideArrow side="right" label="חדש יותר" disabled={!hasNewer} onClick={goNewer}>
-        <ChevronRight size={30} />
+        <ChevronRight size={24} />
       </SideArrow>
       <SideArrow side="left" label="ישן יותר" disabled={!hasOlder} onClick={goOlder}>
-        <ChevronLeft size={30} />
+        <ChevronLeft size={24} />
       </SideArrow>
 
       <div
         // Phone: full screen, and it shrinks to sit ABOVE the on-screen
         // keyboard (--vision-kb, from useKeyboardTracking) so the toolbar is
         // always right on top of the keys.
-        className="relative flex flex-col w-full sm:max-w-3xl h-[calc(100dvh-var(--vision-kb,0px))] sm:h-[90vh] bg-surface-card sm:rounded-3xl shadow-2xl border border-surface-border/60 animate-modal-rise-in overflow-hidden"
+        className="relative flex flex-col w-full h-[calc(100dvh-var(--vision-kb,0px))] sm:h-[90vh] bg-surface-card sm:rounded-3xl shadow-2xl border border-surface-border/60 animate-modal-rise-in overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Keyed per entry: a fresh editor + autosave for each one; leaving an
@@ -193,6 +195,7 @@ export function JournalReader({
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );
@@ -353,9 +356,9 @@ function SideArrow({
       disabled={disabled}
       aria-label={label}
       title={label}
-      className={`hidden sm:flex fixed top-1/2 -translate-y-1/2 ${
-        side === 'left' ? 'left-6' : 'right-6'
-      } z-[51] w-14 h-14 rounded-full items-center justify-center bg-surface-card text-ink-100 border border-surface-border shadow-xl hover:bg-forest-700 hover:text-on-accent hover:scale-105 disabled:opacity-0 disabled:pointer-events-none transition-all`}
+      className={`hidden sm:flex absolute top-1/2 -translate-y-1/2 ${
+        side === 'left' ? 'right-[calc(100%+12px)]' : 'left-[calc(100%+12px)]'
+      } z-[51] w-11 h-11 rounded-full items-center justify-center bg-surface-card/70 backdrop-blur-sm text-ink-300 border border-surface-border/60 shadow-md hover:bg-surface-card hover:text-ink-100 hover:border-forest-700/50 disabled:opacity-0 disabled:pointer-events-none transition-all`}
     >
       {children}
     </button>
