@@ -174,7 +174,7 @@ export function GoogleDocsSheet({
 
         <p className="mt-4 text-[11.5px] text-ink-300 leading-relaxed text-center">
           המסמך מתעדכן אוטומטית אחרי כל שמירה. הוא שכפול של האפליקציה —
-          כתיבה ועריכה נעשות כאן, באפליקציה.
+          כתיבה ועריכה נעשות כאן, באפליקציה. שינוי שנעשה במסמך עצמו יוחלף בסנכרון הבא.
         </p>
 
         <div className="mt-3 flex items-center justify-center gap-6">

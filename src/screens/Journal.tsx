@@ -23,7 +23,7 @@
 // ============================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CalendarSearch, History, PenLine, Search, X } from 'lucide-react';
+import { CalendarSearch, History, PenLine, Redo2, Search, Undo2, X } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useVisionLayoutPref } from '../features/vision/useVisionLayoutPref';
 import { CompassLoader } from '../components/CompassLoader';
@@ -31,10 +31,9 @@ import {
   deleteJournalEntry,
   fetchJournalRows,
   getCachedJournal,
-  restoreJournalEntry,
   setJournalFavorite,
-  type DeletedEntry,
 } from '../features/journal/queries';
+import { runJournalOp, type JournalOp } from '../features/journal/undo';
 import {
   fullTitle,
   groupJournal,
@@ -45,23 +44,21 @@ import {
   type JournalItem,
   type JournalRow,
 } from '../features/journal/timeline';
-import {
-  estimateCardHeight,
-  JournalCard,
-  kindTint,
-  YearlyHero,
-} from '../features/journal/JournalCard';
+import { JournalCard, kindTint, YearlyHero } from '../features/journal/JournalCard';
 import { JournalScrubber } from '../features/journal/JournalScrubber';
 import { JournalReader } from '../features/journal/JournalReader';
 import { JumpToDateSheet } from '../features/journal/JumpToDateSheet';
 import { DocsGlyph, GoogleDocsSheet } from '../features/journal/GoogleDocsSheet';
 import { JournalFilterMenu, type JournalFilter } from '../features/journal/JournalFilterMenu';
-import { AddWritingSheet } from '../features/journal/AddWritingSheet';
+import { AddWritingSheet, type WritingChange } from '../features/journal/AddWritingSheet';
 import { HistorySheet } from '../features/journal/HistorySheet';
 import type { VisionScope } from '../features/vision/period';
 import { useGoogleDocs } from '../features/journal/gdocs';
 import { visionPreviewText } from '../features/vision/content';
 import { pageScroller } from '../features/journal/pageScroll';
+
+/** Top-bar icon size (px). */
+const ICON = 25;
 
 /** Bottom nav height (+ a hair) — where the scrubber rail stops. */
 const NAV_CLEARANCE = 78;
@@ -84,18 +81,13 @@ function useColumnCount(ref: React.RefObject<HTMLElement | null>): number {
   return n;
 }
 
-/** Greedy masonry: each card goes to the currently shortest column, so the
- *  wall stays balanced AND reads roughly row by row (newest first). */
-function toColumns(items: JournalItem[], n: number): JournalItem[][] {
-  const cols: JournalItem[][] = Array.from({ length: n }, () => []);
-  const h = new Array<number>(n).fill(0);
-  for (const it of items) {
-    let best = 0;
-    for (let i = 1; i < n; i++) if (h[i] < h[best] - 4) best = i;
-    cols[best].push(it);
-    h[best] += estimateCardHeight(it) + 12;
-  }
-  return cols;
+/** Google-Photos-style grid: equal tiles, `cols` per row, one fixed height
+ *  (the yearly vision spans two tiles). Wider tiles get a bit more height. */
+function tileGrid(cols: number): React.CSSProperties {
+  return {
+    gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+    gridAutoRows: cols >= 3 ? '250px' : '232px',
+  };
 }
 
 export function Journal() {
@@ -171,19 +163,31 @@ export function Journal() {
           ),
         );
       flip(next);
-      setJournalFavorite(uid, it.scope, it.periodKey, next, fullTitle(it)).catch((err) => {
-        console.error('[journal] favourite failed', err);
-        flip(!next);
-      });
+      const title = fullTitle(it);
+      setJournalFavorite(uid, it.scope, it.periodKey, next, title)
+        .then(() =>
+          remember({
+            t: 'favorite',
+            scope: it.scope,
+            periodKey: it.periodKey,
+            title,
+            label: next ? 'סימון ⭐' : 'הסרת ⭐',
+            value: !next,
+          }),
+        )
+        .catch((err) => {
+          console.error('[journal] favourite failed', err);
+          flip(!next);
+        });
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [uid],
   );
 
-  // ── Delete (with a few seconds of "בטל") ────────────────────────────────
-  type Undo = { row: DeletedEntry; activityId: string; title: string };
-  const [toast, setToast] = useState<{ text: string; undo?: Undo } | null>(null);
+  // ── Toast (with "בטל" right after a delete) ─────────────────────────────
+  const [toast, setToast] = useState<{ text: string; undo?: JournalOp } | null>(null);
   const toastTimer = useRef<number | null>(null);
-  const showToast = (t: { text: string; undo?: Undo }) => {
+  const showToast = (t: { text: string; undo?: JournalOp }) => {
     setToast(t);
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), t.undo ? 8000 : 3500);
@@ -202,12 +206,21 @@ export function Journal() {
     setRows((rs) => rs.filter((r) => !(r.scope === it.scope && r.period_key === it.periodKey)));
     const title = fullTitle(it);
     deleteJournalEntry(uid, it.scope, it.periodKey, title)
-      .then((res) =>
-        showToast({
-          text: 'הרשומה נמחקה — אפשר לשחזר גם מ״היסטוריה״',
-          undo: res ? { ...res, title } : undefined,
-        }),
-      )
+      .then((res) => {
+        const op: JournalOp | undefined = res
+          ? {
+              t: 'restore',
+              scope: it.scope,
+              periodKey: it.periodKey,
+              title,
+              label: 'מחיקה',
+              row: res.row,
+              activityId: res.activityId,
+            }
+          : undefined;
+        if (op) remember(op);
+        showToast({ text: 'הרשומה נמחקה — אפשר לשחזר גם מ״היסטוריה״', undo: op });
+      })
       .catch((err) => {
         console.error('[journal] delete failed', err);
         setRows(before);
@@ -218,16 +231,42 @@ export function Journal() {
   const reloadRows = () =>
     uid ? fetchJournalRows(uid).then(setRows) : Promise.resolve();
 
-  const undoDelete = (u: Undo) => {
-    if (!uid) return;
+  // ── אחורה / קדימה (undo / redo) — what was done here this visit ─────────
+  const [undoStack, setUndoStack] = useState<JournalOp[]>([]);
+  const [redoStack, setRedoStack] = useState<JournalOp[]>([]);
+  const [stepBusy, setStepBusy] = useState(false);
+  function remember(op: JournalOp) {
+    setUndoStack((s) => [...s.slice(-49), op]);
+    setRedoStack([]);
+  }
+  /** Undo (or redo) the latest action — or `pick`, e.g. the toast's "בטל". */
+  const step = async (dir: 'undo' | 'redo', pick?: JournalOp) => {
+    if (!uid || stepBusy) return;
+    const from = dir === 'undo' ? undoStack : redoStack;
+    const op = pick ?? from[from.length - 1];
+    if (!op || !from.includes(op)) return;
+    setStepBusy(true);
     setToast(null);
-    restoreJournalEntry(uid, u.row, u.title, u.activityId)
-      .then(() => reloadRows())
-      .then(() => showToast({ text: 'הרשומה שוחזרה' }))
-      .catch((err) => {
-        console.error('[journal] undo failed', err);
-        showToast({ text: 'השחזור נכשל' });
-      });
+    setReaderIndex(null);
+    try {
+      const inverse = await runJournalOp(uid, op);
+      const drop = (s: JournalOp[]) => s.filter((x) => x !== op);
+      const add = (s: JournalOp[]) => (inverse ? [...s, inverse] : s);
+      if (dir === 'undo') {
+        setUndoStack(drop);
+        setRedoStack(add);
+      } else {
+        setRedoStack(drop);
+        setUndoStack(add);
+      }
+      await reloadRows();
+      showToast({ text: `${dir === 'undo' ? 'בוטל' : 'בוצע שוב'}: ${op.label}` });
+    } catch (err) {
+      console.error('[journal] undo/redo failed', err);
+      showToast({ text: dir === 'undo' ? 'הביטול נכשל — נסה שוב' : 'הפעולה נכשלה — נסה שוב' });
+    } finally {
+      setStepBusy(false);
+    }
   };
 
   // ── Derived timeline ────────────────────────────────────────────────────
@@ -264,12 +303,34 @@ export function Journal() {
   const openItem = (it: JournalItem) => setReaderIndex(indexById.get(it.id) ?? null);
 
   // A freshly added entry → reload, show everything, open it in the reader.
-  const onWritingSaved = (scope: VisionScope, periodKey: string) => {
-    setAddOpen(false);
-    setFilter('all');
-    setQuery('');
-    setSearchOpen(false);
-    setOpenAfterLoad(`${scope}:${periodKey}`);
+  const onWritingSaved = (
+    scope: VisionScope,
+    periodKey: string,
+    change: WritingChange,
+    keepOpen: boolean,
+  ) => {
+    // "אחורה" = remove a new entry, or put back the text it was added to.
+    remember(
+      change.before == null
+        ? { t: 'delete', scope, periodKey, title: change.title, label: 'הוספת כתיבה' }
+        : {
+            t: 'content',
+            scope,
+            periodKey,
+            title: change.title,
+            label: 'הוספת כתיבה',
+            content: change.before,
+            inverse: change.after,
+          },
+    );
+    // "שמור והבא" → the sheet stays open for the next entry; just refresh.
+    if (!keepOpen) {
+      setAddOpen(false);
+      setFilter('all');
+      setQuery('');
+      setSearchOpen(false);
+      setOpenAfterLoad(`${scope}:${periodKey}`);
+    }
     if (uid) {
       fetchJournalRows(uid)
         .then(setRows)
@@ -363,10 +424,10 @@ export function Journal() {
         ref={barRef}
         className="sticky top-0 z-20 -mx-3 sm:-mx-4 px-3 sm:px-4 pt-4 pb-3 bg-surface-base/90 backdrop-blur-md"
       >
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-0.5 sm:gap-1">
           <div className="flex-1 min-w-0">
-            <h1 className="text-2xl font-bold text-ink-100 leading-tight">יומן</h1>
-            <p className="text-[11.5px] text-ink-300 mt-0.5 h-4">
+            <h1 className="text-[28px] font-bold text-ink-100 leading-tight">יומן</h1>
+            <p className="text-[13.5px] text-ink-300 mt-0.5 min-h-5">
               {allItems.length > 0 &&
                 `${allItems.length} רשומות${sinceLabel ? ` · מאז ${sinceLabel}` : ''}`}
             </p>
@@ -379,24 +440,39 @@ export function Journal() {
               if (searchOpen) setQuery('');
             }}
           >
-            <Search size={19} />
+            <Search size={ICON} />
           </IconBtn>
           <IconBtn label="קפוץ לתאריך" onClick={() => setJumpOpen(true)} disabled={allItems.length === 0}>
-            <CalendarSearch size={19} />
+            <CalendarSearch size={ICON} />
           </IconBtn>
           <IconBtn label="היסטוריה" onClick={() => setHistoryOpen(true)}>
-            <History size={19} />
+            <History size={ICON} />
+          </IconBtn>
+          {/* RTL: "back" points right and sits to the right of "forward". */}
+          <IconBtn
+            label={undoStack.length ? `אחורה — בטל: ${undoStack[undoStack.length - 1].label}` : 'אחורה (אין מה לבטל)'}
+            onClick={() => void step('undo')}
+            disabled={!undoStack.length || stepBusy}
+          >
+            <Undo2 size={ICON} className="-scale-x-100" />
+          </IconBtn>
+          <IconBtn
+            label={redoStack.length ? `קדימה — בצע שוב: ${redoStack[redoStack.length - 1].label}` : 'קדימה (אין מה לבצע שוב)'}
+            onClick={() => void step('redo')}
+            disabled={!redoStack.length || stepBusy}
+          >
+            <Redo2 size={ICON} className="-scale-x-100" />
           </IconBtn>
           <button
             type="button"
             onClick={() => setDocsOpen(true)}
             aria-label="גיבוי ל-Google Docs"
             title="גיבוי ל-Google Docs"
-            className="relative w-10 h-10 rounded-full flex items-center justify-center hover:bg-surface-raised transition-colors"
+            className="relative w-11 h-11 sm:w-12 sm:h-12 shrink-0 rounded-full flex items-center justify-center hover:bg-surface-raised transition-colors"
           >
-            <DocsGlyph size={22} />
+            <DocsGlyph size={ICON + 3} />
             {gdocs.status?.connected && (
-              <span className="absolute bottom-1.5 left-1.5 w-2.5 h-2.5 rounded-full bg-forest-500 ring-2 ring-surface-base" />
+              <span className="absolute bottom-1.5 left-1.5 w-3 h-3 rounded-full bg-forest-500 ring-2 ring-surface-base" />
             )}
           </button>
         </div>
@@ -409,7 +485,7 @@ export function Journal() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="חפש מילה, רגע, מחשבה…"
-              className="w-full h-11 rounded-2xl bg-surface-card border border-surface-border pr-10 pl-10 text-[14px] text-ink-100 placeholder:text-ink-500 focus:outline-none focus:border-forest-700/60"
+              className="w-full h-11 rounded-2xl bg-surface-card border border-surface-border pr-10 pl-10 text-[15px] text-ink-100 placeholder:text-ink-500 focus:outline-none focus:border-forest-700/60"
             />
             {query && (
               <button
@@ -438,7 +514,7 @@ export function Journal() {
           <button
             type="button"
             onClick={() => setAddOpen(true)}
-            className="mr-auto h-11 pl-5 pr-4 rounded-full bg-forest-700 text-on-accent text-[14px] font-semibold flex items-center gap-2 shadow-lg shadow-forest-900/30 hover:bg-forest-600 hover:scale-[1.02] active:scale-100 transition-all"
+            className="mr-auto h-11 pl-5 pr-4 rounded-full bg-forest-700 text-on-accent text-[15px] font-semibold flex items-center gap-2 shadow-lg shadow-forest-900/30 hover:bg-forest-600 hover:scale-[1.02] active:scale-100 transition-all"
           >
             <PenLine size={18} strokeWidth={2.2} />
             הוסף כתיבה
@@ -462,7 +538,7 @@ export function Journal() {
           {/* Memories — only on the unfiltered view. */}
           {filter === 'all' && !q && memories.length > 0 && (
             <section className="mt-3">
-              <h2 className="text-[13px] font-semibold text-ink-300 mb-2">
+              <h2 className="text-[15px] font-semibold text-ink-300 mb-2">
                 באותו זמן בשנים קודמות
               </h2>
               <div className="-mx-3 px-3 flex gap-2.5 overflow-x-auto vision-chips pb-1">
@@ -471,19 +547,16 @@ export function Journal() {
                     key={item.id}
                     type="button"
                     onClick={() => openItem(item)}
-                    className="shrink-0 w-56 text-right rounded-2xl p-3.5 border border-amber-500/25 hover:border-amber-500/50 transition-colors"
-                    style={{
-                      background:
-                        'linear-gradient(160deg, rgba(245,158,11,0.10), rgba(245,158,11,0.02) 60%), var(--color-surface-card)',
-                    }}
+                    className="shrink-0 w-64 text-right rounded-2xl p-4 border border-amber-500/25 hover:border-amber-500/50 transition-colors"
+                    style={{ background: kindTint('monthly', 0.05) }}
                   >
-                    <div className="text-[11px] font-semibold text-amber-500">
+                    <div className="text-[13px] font-semibold text-amber-500">
                       {yearsAgo === 1 ? 'לפני שנה' : `לפני ${yearsAgo} שנים`}
                     </div>
-                    <div className="text-[13px] font-semibold text-ink-100 mt-0.5 truncate">
+                    <div className="text-[15.5px] font-semibold text-ink-100 mt-0.5 truncate">
                       {item.title}
                     </div>
-                    <p className="text-[12px] text-ink-300 mt-1 leading-snug line-clamp-2">
+                    <p className="text-[14px] text-ink-100/80 mt-1 leading-snug line-clamp-2">
                       {visionPreviewText(item.content, 120)}
                     </p>
                   </button>
@@ -503,25 +576,28 @@ export function Journal() {
           ) : (
             years.map((y) => (
               <section key={y.year} id={yearAnchorId(y.year)} className="mt-6">
-                <h2 className="text-[30px] font-bold text-ink-100 leading-none tabular-nums mb-3 px-0.5">
+                <h2 className="text-[34px] font-bold text-ink-100 leading-none tabular-nums mb-3 px-0.5">
                   {y.year}
                 </h2>
 
                 {y.yearly && (
-                  <div className="mb-4">
+                  <div className="mb-5 grid gap-3" style={tileGrid(cols)}>
                     <YearlyHero
                       item={y.yearly}
                       query={q}
                       onOpen={() => openItem(y.yearly as JournalItem)}
                       onToggleFavorite={() => toggleFavorite(y.yearly as JournalItem)}
+                      className={cols >= 2 ? 'col-span-2' : ''}
                     />
                   </div>
                 )}
 
                 {y.months.map((m) => {
-                  const monthly = m.items.filter((it) => it.scope === 'monthly');
-                  const rest = m.items.filter((it) => it.scope !== 'monthly');
-                  const columns = toColumns(rest, cols);
+                  // The monthly vision is just the first tile of its month.
+                  const tiles = [
+                    ...m.items.filter((it) => it.scope === 'monthly'),
+                    ...m.items.filter((it) => it.scope !== 'monthly'),
+                  ];
                   return (
                     <div
                       key={m.key}
@@ -536,43 +612,26 @@ export function Journal() {
                         className="sticky z-10 -mx-3 sm:-mx-4 px-3 sm:px-4 py-2 bg-surface-base/90 backdrop-blur-md flex items-baseline gap-2"
                         style={{ top: barH - 1 }}
                       >
-                        <h3 className="text-[16px] font-semibold text-ink-100">
+                        <h3 className="text-[19px] font-semibold text-ink-100">
                           {HEB_MONTHS[m.month]}
-                          <span className="mr-1.5 text-[12px] font-medium text-ink-300 tabular-nums">
+                          <span className="mr-1.5 text-[14px] font-medium text-ink-300 tabular-nums">
                             {m.year}
                           </span>
                         </h3>
-                        <span className="text-[11px] text-ink-500 tabular-nums">· {m.items.length}</span>
+                        <span className="text-[13px] text-ink-300 tabular-nums">· {m.items.length}</span>
                       </div>
 
-                      {monthly.map((it) => (
-                        <div key={it.id} className="mt-1 mb-3">
+                      <div className="mt-1 grid gap-3" style={tileGrid(cols)}>
+                        {tiles.map((it) => (
                           <JournalCard
+                            key={it.id}
                             item={it}
                             query={q}
                             onOpen={() => openItem(it)}
                             onToggleFavorite={() => toggleFavorite(it)}
                           />
-                        </div>
-                      ))}
-
-                      {rest.length > 0 && (
-                        <div className="mt-1 flex gap-3 items-start">
-                          {columns.map((col, ci) => (
-                            <div key={ci} className="flex-1 min-w-0 flex flex-col gap-3">
-                              {col.map((it) => (
-                                <JournalCard
-                                  key={it.id}
-                                  item={it}
-                                  query={q}
-                                  onOpen={() => openItem(it)}
-                                  onToggleFavorite={() => toggleFavorite(it)}
-                                />
-                              ))}
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                        ))}
+                      </div>
                     </div>
                   );
                 })}
@@ -606,7 +665,7 @@ export function Journal() {
           {toast.undo ? (
             <button
               type="button"
-              onClick={() => undoDelete(toast.undo as Undo)}
+              onClick={() => void step('undo', toast.undo)}
               className="h-9 px-4 rounded-full text-[14px] font-bold underline underline-offset-4 hover:bg-black/10 transition-colors"
             >
               בטל
@@ -629,7 +688,11 @@ export function Journal() {
           open={historyOpen}
           uid={uid}
           onClose={() => setHistoryOpen(false)}
-          onRestored={(outcome) => {
+          onRestored={(outcome, scope, periodKey, title) => {
+            // A clean restore can be taken back with "אחורה" (= delete again).
+            if (outcome === 'restored') {
+              remember({ t: 'delete', scope, periodKey, title, label: 'שחזור' });
+            }
             void reloadRows();
             showToast({
               text:
@@ -681,7 +744,7 @@ function IconBtn({
       aria-label={label}
       title={label}
       aria-pressed={active}
-      className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 ${
+      className={`w-11 h-11 sm:w-12 sm:h-12 shrink-0 rounded-full flex items-center justify-center transition-colors disabled:opacity-30 disabled:pointer-events-none ${
         active ? 'bg-forest-700/20 text-forest-500' : 'text-ink-300 hover:text-ink-100 hover:bg-surface-raised'
       }`}
     >
@@ -695,12 +758,12 @@ function EmptyJournal({ onWrite }: { onWrite: () => void }) {
     <div className="py-14 flex flex-col items-center text-center">
       <span
         className="w-16 h-16 rounded-2xl text-forest-500 flex items-center justify-center"
-        style={{ background: kindTint('daily', 0.18) }}
+        style={{ background: kindTint('daily', 0.12) }}
       >
         <CalendarSearch size={28} strokeWidth={1.6} />
       </span>
-      <h2 className="mt-4 text-[16px] font-semibold text-ink-100">היומן שלך עוד ריק</h2>
-      <p className="mt-1.5 text-[13px] text-ink-300 max-w-[260px] leading-relaxed">
+      <h2 className="mt-4 text-[18px] font-semibold text-ink-100">היומן שלך עוד ריק</h2>
+      <p className="mt-1.5 text-[15px] text-ink-300 max-w-[300px] leading-relaxed">
         כל חזון וכל כתיבה יומית שתכתוב יופיעו כאן — מסודרים לפי תאריך, כדי
         שתמיד תוכל לחזור אליהם.
       </p>

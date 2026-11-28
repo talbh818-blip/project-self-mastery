@@ -257,7 +257,7 @@ export function JournalScrubber({
           type="button"
           tabIndex={-1}
           onClick={() => jumpTo(m.f)}
-          className={`absolute ${labelSide} -translate-y-1/2 text-[10px] leading-none text-ink-300 whitespace-nowrap transition-opacity ${
+          className={`absolute ${labelSide} -translate-y-1/2 text-[11.5px] leading-none text-ink-300 whitespace-nowrap transition-opacity ${
             dragging ? 'opacity-100' : 'opacity-0 group-hover/rail:opacity-100'
           }`}
           style={{ top: m.top }}
@@ -273,7 +273,7 @@ export function JournalScrubber({
           type="button"
           tabIndex={-1}
           onClick={() => jumpTo(m.f)}
-          className={`absolute ${labelSide} -translate-y-1/2 rounded-full px-1.5 py-0.5 text-[11.5px] font-bold tabular-nums leading-none transition-colors ${
+          className={`absolute ${labelSide} -translate-y-1/2 rounded-full px-1.5 py-0.5 text-[12.5px] font-bold tabular-nums leading-none transition-colors ${
             current?.year === m.y
               ? 'bg-forest-700 text-on-accent'
               : 'bg-surface-base/85 text-ink-100 hover:text-forest-500'
@@ -298,7 +298,7 @@ export function JournalScrubber({
       >
         {current && (
           <span
-            className={`pointer-events-none absolute right-[calc(100%+10px)] top-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-forest-700 px-3.5 py-1.5 text-[13px] font-semibold text-on-accent shadow-lg transition-opacity duration-200 ${
+            className={`pointer-events-none absolute right-[calc(100%+10px)] top-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-forest-700 px-3.5 py-1.5 text-[14px] font-semibold text-on-accent shadow-lg transition-opacity duration-200 ${
               dragging || bubble ? 'opacity-100' : 'opacity-0'
             }`}
           >
