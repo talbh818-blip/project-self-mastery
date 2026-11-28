@@ -173,7 +173,7 @@ function LayoutShell() {
       )}
       <main
         ref={mainRef}
-        className={`flex-1 mx-auto w-full pt-5 ${
+        className={`flex-1 mx-auto w-full ${habitsDesktop ? 'pt-4' : 'pt-5'} ${
           adminDesktop ? 'px-0' : habitsDesktop ? 'px-6' : 'px-3 sm:px-4'
         } ${
           wideContainer ? 'max-w-none' : 'max-w-md'
@@ -181,7 +181,7 @@ function LayoutShell() {
           visionDesktop
               ? 'min-h-screen pb-20'
               : habitsDesktop
-                ? 'min-h-screen pb-[80px]'
+                ? 'min-h-screen pb-[76px]'
                 : 'pb-24 min-h-screen'
         }`}
       >

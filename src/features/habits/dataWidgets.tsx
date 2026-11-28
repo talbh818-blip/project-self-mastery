@@ -239,11 +239,10 @@ export function habitSuccessRate(
 // ---------------------------------------------------------------------------
 export function WeekdayBars({
   counts,
-  title = 'ימים מוצלחים לפי יום בשבוע',
   fill = false,
 }: {
   counts: number[];
-  title?: string;
+  /** Desktop: the card takes its parent's height and the bars use it. */
   fill?: boolean;
 }) {
   const max = Math.max(1, ...counts);
@@ -257,12 +256,10 @@ export function WeekdayBars({
       }`}
     >
       <h3 className="text-[11px] uppercase tracking-wider text-ink-100 mb-2">
-        {title}
+        {fill ? 'לפי יום בשבוע' : 'ימים מוצלחים לפי יום בשבוע'}
       </h3>
       <div
-        className={`grid grid-cols-7 gap-1.5 items-end ${
-          fill ? 'flex-1 min-h-[56px]' : 'h-24'
-        }`}
+        className={`grid grid-cols-7 gap-1.5 items-end ${fill ? 'flex-1 min-h-0' : 'h-24'}`}
         dir="rtl"
       >
         {counts.map((c, i) => {
@@ -398,13 +395,10 @@ export function YearlyHeatmap({
   activeStats,
   today,
   habitCount,
-  className = '',
 }: {
   activeStats: HabitScoreResult[];
   today: Date;
   habitCount: number;
-  /** Extra classes on the card (desktop sizing). */
-  className?: string;
 }) {
   // Build V counts per date from all habits.
   const vByDate = new Map<string, number>();
@@ -447,7 +441,7 @@ export function YearlyHeatmap({
   }
 
   return (
-    <div className={`rounded-2xl border border-surface-border bg-surface-card p-3 ${className}`}>
+    <div className="rounded-2xl border border-surface-border bg-surface-card p-3">
       <h3 className="text-[11px] uppercase tracking-wider text-ink-100 mb-2">
         365 ימים אחרונים
       </h3>
@@ -487,12 +481,34 @@ export function KpiCard({
   label,
   value,
   suffix,
+  compact = false,
 }: {
   icon: React.ReactNode;
   label: string;
   value: number;
   suffix?: string;
+  /** Desktop: a low card — icon beside the number — so the data column
+   *  fits one screen. */
+  compact?: boolean;
 }) {
+  if (compact) {
+    return (
+      <div className="min-w-0 rounded-2xl border border-surface-border bg-surface-card px-2.5 py-2">
+        <div className="flex items-center gap-1.5">
+          <span className="w-6 h-6 shrink-0 flex items-center justify-center" aria-hidden="true">
+            {icon}
+          </span>
+          <span className="text-base font-bold text-ink-100 leading-none whitespace-nowrap">
+            <span className="tabular-nums">{value}</span>
+            {suffix && (
+              <span className="text-[10px] font-normal text-ink-300 mr-1">{suffix}</span>
+            )}
+          </span>
+        </div>
+        <div className="text-[10.5px] text-ink-300 leading-tight mt-1 whitespace-nowrap">{label}</div>
+      </div>
+    );
+  }
   // Fixed-height rows force every card's label and value to land on the
   // same vertical baseline regardless of which glyph the icon happens to
   // be (an emoji 🔥/✨ rendered at text-2xl can be a few px taller than
