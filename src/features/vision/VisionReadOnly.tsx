@@ -11,6 +11,7 @@
 // unknown node falls back to its inline text.
 // ============================================================================
 import { Fragment, type ReactNode } from 'react';
+import { VisionImageStatic } from './VisionImageStatic';
 
 type PMNode = {
   type?: string;
@@ -20,15 +21,26 @@ type PMNode = {
   content?: PMNode[];
 };
 
-export function VisionReadOnly({ content }: { content: unknown }) {
+/** `showImages` renders the real photos (the journal reader); otherwise an
+ *  image is a small "🖼️ תמונה" marker (compact look-back panels). */
+export function VisionReadOnly({
+  content,
+  showImages = false,
+}: {
+  content: unknown;
+  showImages?: boolean;
+}) {
   const doc = content as PMNode | null;
   if (!doc || typeof doc !== 'object' || !Array.isArray(doc.content)) return null;
+  const opts: Opts = { images: showImages };
   return (
     <div className="text-[0.9rem] text-ink-100 leading-snug">
-      {doc.content.map((n, i) => renderBlock(n, i, i === 0))}
+      {doc.content.map((n, i) => renderBlock(n, i, i === 0, opts))}
     </div>
   );
 }
+
+type Opts = { images: boolean };
 
 // Top margin per block. Consecutive lines (single-Enter paragraphs) sit TIGHT
 // (no extra margin — the line-height alone separates them); headings / lists
@@ -47,7 +59,7 @@ function blockGap(type: string | undefined): string {
   }
 }
 
-function renderBlock(node: PMNode, key: number, first: boolean): ReactNode {
+function renderBlock(node: PMNode, key: number, first: boolean, opts: Opts): ReactNode {
   const gap = first ? '' : blockGap(node.type);
 
   switch (node.type) {
@@ -75,7 +87,7 @@ function renderBlock(node: PMNode, key: number, first: boolean): ReactNode {
       return (
         <ul key={key} className={`${gap} list-disc ps-5 space-y-1.5 marker:text-ink-300`}>
           {(node.content ?? []).map((li, i) => (
-            <li key={i}>{renderItemContent(li)}</li>
+            <li key={i}>{renderItemContent(li, opts)}</li>
           ))}
         </ul>
       );
@@ -87,7 +99,7 @@ function renderBlock(node: PMNode, key: number, first: boolean): ReactNode {
           className={`${gap} list-decimal ps-5 space-y-2 marker:text-ink-300 marker:font-semibold`}
         >
           {(node.content ?? []).map((li, i) => (
-            <li key={i}>{renderItemContent(li)}</li>
+            <li key={i}>{renderItemContent(li, opts)}</li>
           ))}
         </ol>
       );
@@ -108,7 +120,7 @@ function renderBlock(node: PMNode, key: number, first: boolean): ReactNode {
                   ✓
                 </span>
                 <div className={checked ? 'line-through text-ink-300' : ''}>
-                  {renderItemContent(li)}
+                  {renderItemContent(li, opts)}
                 </div>
               </li>
             );
@@ -121,12 +133,24 @@ function renderBlock(node: PMNode, key: number, first: boolean): ReactNode {
           {typeof node.attrs?.text === 'string' ? node.attrs.text : ''}
         </p>
       );
-    case 'visionImage':
+    case 'visionImage': {
+      const path = typeof node.attrs?.path === 'string' ? node.attrs.path : null;
+      if (opts.images && path) {
+        return (
+          <div key={key} className={`${first ? '' : 'mt-3'} mb-1`}>
+            <VisionImageStatic
+              path={path}
+              className="block w-full min-h-24 max-h-[70vh] object-contain rounded-xl bg-surface-raised/40"
+            />
+          </div>
+        );
+      }
       return (
         <p key={key} className={`${first ? '' : 'mt-1'} text-ink-300 text-[0.85rem]`}>
           🖼️ תמונה
         </p>
       );
+    }
     default:
       return Array.isArray(node.content) ? (
         <p key={key} className={gap}>
@@ -137,9 +161,9 @@ function renderBlock(node: PMNode, key: number, first: boolean): ReactNode {
 }
 
 // A list item holds block content (usually one or more paragraphs).
-function renderItemContent(li: PMNode): ReactNode {
+function renderItemContent(li: PMNode, opts: Opts): ReactNode {
   const blocks = Array.isArray(li.content) ? li.content : [];
-  return blocks.map((b, i) => renderBlock(b, i, i === 0));
+  return blocks.map((b, i) => renderBlock(b, i, i === 0, opts));
 }
 
 function renderInline(content: PMNode[] | undefined): ReactNode[] {

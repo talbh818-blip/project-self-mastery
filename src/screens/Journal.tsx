@@ -2,23 +2,24 @@
 // Journal screen ("יומן") — everything you ever wrote, in one place.
 // ----------------------------------------------------------------------------
 // Yearly / monthly / weekly visions + the daily journaling, as ONE timeline,
-// newest first, organised the way a photo library is:
+// newest first — a Google-Photos timeline filled with Google-Keep notes:
 //
-//   • Sticky top bar — title, search, "jump to date", Google Docs backup, and
-//     kind filters (הכל / יומן / שבועי / חודשי / שנתי).
+//   • Sticky top bar — title + count, search, "jump to date", Google Docs
+//     backup, and a "show me…" dropdown (הכל / מועדפים / יומי · journaling /
+//     שבועי / חודשי / שנתי).
 //   • "באותו זמן בשנים קודמות" — what you wrote around today's date in earlier
 //     years (a quiet memories strip, only when there is any).
-//   • Year → month sections. The yearly vision sits at the top of its year;
-//     each month header sticks while you read through it, so you always know
-//     where you are.
-//   • A Google-Photos-style scrubber on the right edge: grab it and fly
-//     through years, with a bubble naming the month you're passing.
-//   • Tap any card → a calm reader with prev/next paging (swipe / arrows) and
-//     a shortcut to edit it in the Vision screen.
+//   • Year → month sections (Photos). The yearly vision is a hero at the top
+//     of its year, the monthly vision opens its month, and the weeks + days
+//     fill a balanced masonry wall of note cards (Keep) — photo covers, a
+//     soft tint per kind, a star for favourites.
+//   • A scrubber hugging the column's right edge: years always visible, a tick
+//     per month, a clear green handle.
+//   • Tap a card → the reader: big side arrows with a sliding transition,
+//     favourite, and "ערוך".
 //
-// Read-only by design: writing happens in "חזון"; this is where you come back
-// to it. The Google Docs mirror (features/journal/gdocs.ts) renders this same
-// structure into a doc in the user's Drive.
+// Writing happens in "חזון"; this is where you come back to it. The Google
+// Docs mirror (features/journal/gdocs.ts) keeps a copy in the user's Drive.
 // ============================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -26,7 +27,11 @@ import { CalendarSearch, Search, X } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useVisionLayoutPref } from '../features/vision/useVisionLayoutPref';
 import { CompassLoader } from '../components/CompassLoader';
-import { fetchJournalRows, getCachedJournal } from '../features/journal/queries';
+import {
+  fetchJournalRows,
+  getCachedJournal,
+  setJournalFavorite,
+} from '../features/journal/queries';
 import {
   groupJournal,
   HEB_MONTHS,
@@ -36,28 +41,55 @@ import {
   type JournalItem,
   type JournalRow,
 } from '../features/journal/timeline';
-import type { VisionScope } from '../features/vision/period';
-import { JournalCard, YearlyHero } from '../features/journal/JournalCard';
+import {
+  estimateCardHeight,
+  JournalCard,
+  kindTint,
+  YearlyHero,
+} from '../features/journal/JournalCard';
 import { JournalScrubber } from '../features/journal/JournalScrubber';
 import { JournalReader } from '../features/journal/JournalReader';
 import { JumpToDateSheet } from '../features/journal/JumpToDateSheet';
 import { DocsGlyph, GoogleDocsSheet } from '../features/journal/GoogleDocsSheet';
+import { JournalFilterMenu, type JournalFilter } from '../features/journal/JournalFilterMenu';
 import { useGoogleDocs } from '../features/journal/gdocs';
 import { visionPreviewText } from '../features/vision/content';
 import { pageScroller } from '../features/journal/pageScroll';
 
-type Filter = 'all' | VisionScope;
-
-const FILTERS: { id: Filter; label: string }[] = [
-  { id: 'all', label: 'הכל' },
-  { id: 'daily', label: 'יומן' },
-  { id: 'weekly', label: 'שבועי' },
-  { id: 'monthly', label: 'חודשי' },
-  { id: 'yearly', label: 'שנתי' },
-];
-
 /** Bottom nav height (+ a hair) — where the scrubber rail stops. */
 const NAV_CLEARANCE = 78;
+
+/** Columns for the note wall, from the column's own width. */
+function useColumnCount(ref: React.RefObject<HTMLElement | null>): number {
+  const [n, setN] = useState(2);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => {
+      const w = el.getBoundingClientRect().width;
+      setN(w >= 880 ? 3 : w >= 300 ? 2 : 1);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return n;
+}
+
+/** Greedy masonry: each card goes to the currently shortest column, so the
+ *  wall stays balanced AND reads roughly row by row (newest first). */
+function toColumns(items: JournalItem[], n: number): JournalItem[][] {
+  const cols: JournalItem[][] = Array.from({ length: n }, () => []);
+  const h = new Array<number>(n).fill(0);
+  for (const it of items) {
+    let best = 0;
+    for (let i = 1; i < n; i++) if (h[i] < h[best] - 4) best = i;
+    cols[best].push(it);
+    h[best] += estimateCardHeight(it) + 12;
+  }
+  return cols;
+}
 
 export function Journal() {
   const { user } = useAuth();
@@ -71,7 +103,7 @@ export function Journal() {
   const [loading, setLoading] = useState(cached === null);
   const [loadError, setLoadError] = useState(false);
 
-  const [filter, setFilter] = useState<Filter>('all');
+  const [filter, setFilter] = useState<JournalFilter>('all');
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [jumpOpen, setJumpOpen] = useState(false);
@@ -79,6 +111,8 @@ export function Journal() {
   const [readerIndex, setReaderIndex] = useState<number | null>(null);
 
   const gdocs = useGoogleDocs();
+  const columnRef = useRef<HTMLDivElement>(null);
+  const cols = useColumnCount(columnRef);
 
   // Back from the "connect Google Docs" OAuth round-trip → show its outcome.
   const { sheetRequested, consumeSheetRequest } = gdocs;
@@ -114,12 +148,42 @@ export function Journal() {
     };
   }, [uid]);
 
+  // ── Favourites (optimistic) ─────────────────────────────────────────────
+  const toggleFavorite = useCallback(
+    (it: JournalItem) => {
+      if (!uid) return;
+      const next = !it.favorite;
+      const flip = (v: boolean) =>
+        setRows((rs) =>
+          rs.map((r) =>
+            r.scope === it.scope && r.period_key === it.periodKey ? { ...r, is_favorite: v } : r,
+          ),
+        );
+      flip(next);
+      setJournalFavorite(uid, it.scope, it.periodKey, next).catch((err) => {
+        console.error('[journal] favourite failed', err);
+        flip(!next);
+      });
+    },
+    [uid],
+  );
+
   // ── Derived timeline ────────────────────────────────────────────────────
   const allItems = useMemo(() => toJournalItems(rows), [rows]);
 
   const counts = useMemo(() => {
-    const c: Record<Filter, number> = { all: allItems.length, daily: 0, weekly: 0, monthly: 0, yearly: 0 };
-    for (const it of allItems) c[it.scope]++;
+    const c: Record<JournalFilter, number> = {
+      all: allItems.length,
+      favorites: 0,
+      daily: 0,
+      weekly: 0,
+      monthly: 0,
+      yearly: 0,
+    };
+    for (const it of allItems) {
+      c[it.scope]++;
+      if (it.favorite) c.favorites++;
+    }
     return c;
   }, [allItems]);
 
@@ -128,7 +192,7 @@ export function Journal() {
     const words = q.split(/\s+/).filter(Boolean);
     return allItems.filter(
       (it) =>
-        (filter === 'all' || it.scope === filter) &&
+        (filter === 'all' || (filter === 'favorites' ? it.favorite : it.scope === filter)) &&
         words.every((w) => it.searchText.includes(w)),
     );
   }, [allItems, filter, q]);
@@ -180,28 +244,23 @@ export function Journal() {
     [barH],
   );
 
-  const jumpToMonth = (key: string) => {
-    setJumpOpen(false);
-    // Make sure the month is in the rendered list (a filter/search may hide it).
+  const showEverything = (then: () => void) => {
     if (filter !== 'all' || q) {
       setFilter('all');
       setQuery('');
       setSearchOpen(false);
-      window.setTimeout(() => scrollToId(monthAnchorId(key)), 60);
+      window.setTimeout(then, 60);
     } else {
-      scrollToId(monthAnchorId(key));
+      then();
     }
+  };
+  const jumpToMonth = (key: string) => {
+    setJumpOpen(false);
+    showEverything(() => scrollToId(monthAnchorId(key)));
   };
   const jumpToYear = (year: number) => {
     setJumpOpen(false);
-    if (filter !== 'all' || q) {
-      setFilter('all');
-      setQuery('');
-      setSearchOpen(false);
-      window.setTimeout(() => scrollToId(yearAnchorId(year)), 60);
-    } else {
-      scrollToId(yearAnchorId(year));
-    }
+    showEverything(() => scrollToId(yearAnchorId(year)));
   };
 
   const allYears = useMemo(() => groupJournal(allItems), [allItems]);
@@ -212,14 +271,14 @@ export function Journal() {
       : `${HEB_MONTHS[firstItem.month]} ${firstItem.year}`
     : null;
 
-  const container = desktop ? 'max-w-3xl' : 'max-w-md';
+  const container = desktop ? 'max-w-5xl' : 'max-w-md';
 
   return (
-    <div className={`${container} mx-auto -mt-5`}>
+    <div ref={columnRef} className={`${container} mx-auto -mt-5`}>
       {/* ── Sticky top bar ─────────────────────────────────────────────── */}
       <div
         ref={barRef}
-        className="sticky top-0 z-20 -mx-3 sm:-mx-4 px-3 sm:px-4 pt-4 pb-2.5 bg-surface-base/90 backdrop-blur-md"
+        className="sticky top-0 z-20 -mx-3 sm:-mx-4 px-3 sm:px-4 pt-4 pb-3 bg-surface-base/90 backdrop-blur-md"
       >
         <div className="flex items-center gap-2">
           <div className="flex-1 min-w-0">
@@ -279,35 +338,18 @@ export function Journal() {
           </div>
         )}
 
-        <div className="mt-2.5 -mx-3 px-3 flex gap-1.5 overflow-x-auto vision-chips">
-          {FILTERS.map((f) => {
-            const on = filter === f.id;
-            const n = counts[f.id];
-            if (f.id !== 'all' && n === 0) return null;
-            return (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => {
-                  setFilter(f.id);
-                  pageScroller().scrollTo({ top: 0 });
-                }}
-                className={`shrink-0 h-8 px-3.5 rounded-full text-[12.5px] font-medium transition-colors ${
-                  on
-                    ? 'bg-forest-700 text-on-accent'
-                    : 'bg-surface-card text-ink-300 hover:text-ink-100 border border-surface-border'
-                }`}
-              >
-                {f.label}
-                {n > 0 && (
-                  <span className={`mr-1.5 tabular-nums ${on ? 'opacity-80' : 'text-ink-500'}`}>
-                    {n}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+        {allItems.length > 0 && (
+          <div className="mt-2.5 flex items-center gap-2">
+            <JournalFilterMenu
+              value={filter}
+              counts={counts}
+              onChange={(f) => {
+                setFilter(f);
+                pageScroller().scrollTo({ top: 0 });
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {/* ── Body ───────────────────────────────────────────────────────── */}
@@ -358,66 +400,97 @@ export function Journal() {
 
           {items.length === 0 ? (
             <p className="py-16 text-center text-sm text-ink-300">
-              {q ? `לא נמצא "${query.trim()}" ביומן` : 'אין רשומות מהסוג הזה'}
+              {q
+                ? `לא נמצא "${query.trim()}" ביומן`
+                : filter === 'favorites'
+                  ? 'עוד אין מועדפים — סמן ⭐ על רשומה כדי שתופיע כאן'
+                  : 'אין רשומות מהסוג הזה'}
             </p>
           ) : (
             years.map((y) => (
               <section key={y.year} id={yearAnchorId(y.year)} className="mt-6">
-                <h2 className="text-[28px] font-bold text-ink-100 leading-none tabular-nums mb-3 px-0.5">
+                <h2 className="text-[30px] font-bold text-ink-100 leading-none tabular-nums mb-3 px-0.5">
                   {y.year}
                 </h2>
 
                 {y.yearly && (
                   <div className="mb-4">
-                    <YearlyHero item={y.yearly} query={q} onOpen={() => openItem(y.yearly as JournalItem)} />
+                    <YearlyHero
+                      item={y.yearly}
+                      query={q}
+                      onOpen={() => openItem(y.yearly as JournalItem)}
+                      onToggleFavorite={() => toggleFavorite(y.yearly as JournalItem)}
+                    />
                   </div>
                 )}
 
-                {y.months.map((m) => (
-                  <div
-                    key={m.key}
-                    id={monthAnchorId(m.key)}
-                    data-journal-month
-                    data-year={m.year}
-                    data-label={`${HEB_MONTHS[m.month]} ${m.year}`}
-                    className="mb-5"
-                  >
+                {y.months.map((m) => {
+                  const monthly = m.items.filter((it) => it.scope === 'monthly');
+                  const rest = m.items.filter((it) => it.scope !== 'monthly');
+                  const columns = toColumns(rest, cols);
+                  return (
                     <div
-                      className="sticky z-10 -mx-3 sm:-mx-4 px-3 sm:px-4 py-2 bg-surface-base/90 backdrop-blur-md flex items-baseline gap-2"
-                      style={{ top: barH - 1 }}
+                      key={m.key}
+                      id={monthAnchorId(m.key)}
+                      data-journal-month
+                      data-year={m.year}
+                      data-month={m.month}
+                      data-label={`${HEB_MONTHS[m.month]} ${m.year}`}
+                      className="mb-6"
                     >
-                      <h3 className="text-[15px] font-semibold text-ink-100">
-                        {HEB_MONTHS[m.month]}
-                        <span className="mr-1.5 text-[12px] font-medium text-ink-300 tabular-nums">
-                          {m.year}
-                        </span>
-                      </h3>
-                      <span className="text-[11px] text-ink-500 tabular-nums">
-                        · {m.items.length}
-                      </span>
-                    </div>
+                      <div
+                        className="sticky z-10 -mx-3 sm:-mx-4 px-3 sm:px-4 py-2 bg-surface-base/90 backdrop-blur-md flex items-baseline gap-2"
+                        style={{ top: barH - 1 }}
+                      >
+                        <h3 className="text-[16px] font-semibold text-ink-100">
+                          {HEB_MONTHS[m.month]}
+                          <span className="mr-1.5 text-[12px] font-medium text-ink-300 tabular-nums">
+                            {m.year}
+                          </span>
+                        </h3>
+                        <span className="text-[11px] text-ink-500 tabular-nums">· {m.items.length}</span>
+                      </div>
 
-                    <div className={desktop ? 'grid grid-cols-2 gap-3 mt-1' : 'flex flex-col gap-2.5 mt-1'}>
-                      {m.items.map((it) => (
-                        <JournalCard
-                          key={it.id}
-                          item={it}
-                          query={q}
-                          onOpen={() => openItem(it)}
-                          className={desktop && it.scope === 'monthly' ? 'col-span-2' : ''}
-                        />
+                      {monthly.map((it) => (
+                        <div key={it.id} className="mt-1 mb-3">
+                          <JournalCard
+                            item={it}
+                            query={q}
+                            onOpen={() => openItem(it)}
+                            onToggleFavorite={() => toggleFavorite(it)}
+                          />
+                        </div>
                       ))}
+
+                      {rest.length > 0 && (
+                        <div className="mt-1 flex gap-3 items-start">
+                          {columns.map((col, ci) => (
+                            <div key={ci} className="flex-1 min-w-0 flex flex-col gap-3">
+                              {col.map((it) => (
+                                <JournalCard
+                                  key={it.id}
+                                  item={it}
+                                  query={q}
+                                  onOpen={() => openItem(it)}
+                                  onToggleFavorite={() => toggleFavorite(it)}
+                                />
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </section>
             ))
           )}
 
           <JournalScrubber
+            anchorRef={columnRef}
             topOffset={barH + 4}
             bottomOffset={NAV_CLEARANCE}
-            revision={`${items.length}:${filter}:${q}:${barH}`}
+            revision={`${items.length}:${filter}:${q}:${barH}:${cols}`}
           />
         </>
       )}
@@ -427,6 +500,7 @@ export function Journal() {
         index={readerIndex}
         onIndex={setReaderIndex}
         onClose={() => setReaderIndex(null)}
+        onToggleFavorite={toggleFavorite}
       />
       <JumpToDateSheet
         open={jumpOpen}
@@ -473,7 +547,10 @@ function IconBtn({
 function EmptyJournal({ onWrite }: { onWrite: () => void }) {
   return (
     <div className="py-14 flex flex-col items-center text-center">
-      <span className="w-16 h-16 rounded-2xl bg-forest-700/15 text-forest-500 flex items-center justify-center">
+      <span
+        className="w-16 h-16 rounded-2xl text-forest-500 flex items-center justify-center"
+        style={{ background: kindTint('daily', 0.18) }}
+      >
         <CalendarSearch size={28} strokeWidth={1.6} />
       </span>
       <h2 className="mt-4 text-[16px] font-semibold text-ink-100">היומן שלך עוד ריק</h2>
