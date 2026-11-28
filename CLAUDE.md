@@ -130,7 +130,8 @@
 - [x] Google Cloud: Drive API מופעל, scope `drive.file` במסך ההסכמה, קישורי בית/פרטיות/תנאים במיתוג, האפליקציה ב‑Production (28.11.2026).
 - [x] Vercel: `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` (Production) + Redeploy (28.11.2026).
 - [ ] **נדחה (החלטת בעל האפליקציה, 28.11.2026 — כרגע רק "מסמך חדש"):** מפתח API מוגבל ל‑Picker (Picker API + `https://project-self-mastery.vercel.app/*`) ב‑Google Cloud, ו‑`VITE_GOOGLE_PICKER_API_KEY` ב‑Vercel + Redeploy. Google Picker API כבר מופעל. בלי המפתח הכפתור "בחר מסמך קיים" מוסתר.
-- [ ] בדיקה אמיתית של חיבור הגיבוי מקצה לקצה (מסמך חדש + מסמך קיים, עדכון אחרי שמירה).
+- [x] בדיקה אמיתית של הגיבוי למסמך חדש (28.11.2026 — כרטיסיות לפי שנה, נבדק ויזואלית).
+- [ ] **בדיקה חכמה של הקראה:** בעל האפליקציה יוצר מפתח ב‑console.anthropic.com (חשבון + תשלום) ומדביק ב‑Vercel כ‑`ANTHROPIC_API_KEY` (Production) + Redeploy. בלי זה "הוסף כתיבה" עובד, רק בלי הסימון האדום החכם.
 - [ ] קטן: דפי `/privacy` ו‑`/terms` נגישים רק אחרי התחברות — גוגל מעדיפה שיהיו פומביים.
 
 ### החלטות גישה (28.11.2026)
@@ -329,6 +330,14 @@
 - **Scrubber (`JournalScrubber`) צמוד לצד הימני של עמודת היומן** (לא לקצה החלון — מחושב מ‑`anchorRef`): מסילה דקה, **שנים תמיד גלויות** (השנה הנוכחית מודגשת בירוק, לחיצה = קפיצה), נקודה לכל חודש (שמות חודשים ב‑hover/גרירה), **ידית ירוקה ברורה** תמיד גלויה; גרירה/לחיצה על המסילה → העמוד זז 1:1 ובועה מציגה את החודש ("מרץ 2025"). אין מקום ליד העמודה (טלפון) → המסילה על קצה המסך ומופיעה רק בזמן גלילה/גרירה. המיקומים נמדדים מה‑DOM (`[data-journal-month]` + `data-year`/`data-month`/`data-label`).
 - **גלילת העמוד היא על `<body>`** (בגלל `height:100%` + `overflow-x:hidden` הגלובליים) — `window.scrollY` נשאר 0. להשתמש ב‑`pageScroller()`/`onPageScroll()` (`pageScroll.ts`).
 - **קורא (`JournalReader`, בסגנון Google Photos):** גיליון מלא במובייל / דף ממורכז בדסקטופ עם **חצים גדולים בשני צדי המסך**; כל דפדוף **מחליק** את הרשומה הבאה מהצד שממנו הגיעה (`animate-journal-in-from-left/right`); swipe בטלפון שהדף עוקב אחרי האצבע. בכותרת: ⭐ מועדף, **"ערוך"**, סגירה. תוכן מעוצב (`VisionReadOnly` עם `showImages` — תמונות אמיתיות דרך `VisionImageStatic`), דפדוף חדש↔ישן (חצים, מקלדת ←/→), ו"ערוך" — ניווט ל‑`/vision` עם `state.journalOpen = { scope, periodKey }` ש‑`useVisionController` קורא כמצב התחלתי (חד‑פעמי — ה‑state נמחק מההיסטוריה מיד, כדי שרענון לא יחזור לשם). **יומי** → נפתח השבוע שלו עם **אותו יום** פתוח ב‑`VisionDailyStrip` (`focusDay` → `initialDay`). מפת השנה נפתחת על החודש של התקופה שנפתחה כשהיא לא "עכשיו" (`targetMonth` ב‑`VisionYearMap`).
+- **"הוסף כתיבה" (`AddWritingSheet`) — כפתור ירוק גדול בסרגל העליון.** המטרה (בעל האפליקציה): להעביר את **כל המחברות הישנות** ליומן בנוחות, בעיקר בהקראה.
+  - **תאריך מהיר:** "28 11 2020" / "28.11.20" / "28/11" / "2020-11-28" / היום / אתמול (`parseDateInput`); התוצאה מוצגת מיד.
+  - **סוג:** יומי · journaling (ברירת מחדל) / חזון שבועי / חודשי / שנתי → מפתח התקופה דרך `getPeriodKey` ("יישמר תחת: …"). יש כבר כתיבה באותה תקופה → **מתווסף בסופה** (שורה ריקה ביניהם).
+  - **הקראה (`dictation.ts`):** Web Speech API של הדפדפן (`he-IL`, ב‑Chrome זה מנוע הדיבור של Google — חינם, בלי מפתחות). interim מוצג באפור, כל הפסקה "מסיימת" קטע; Chrome עוצר סשן לבד → מופעל מחדש אוטומטית עד "עצור". פיסוק מדובר: "פסקה חדשה"/"שורה חדשה" בכל מקום; "נקודה"/"פסיק"/"סימן שאלה"/"סימן קריאה"/"נקודתיים" **רק כמילה אחרונה בקטע** (כדי ש"זו נקודה חשובה" לא תהפוך לפיסוק).
+  - **סימון באדום בזמן אמת:** כל משפט מוכתב נשלח (באצוות, debounce 1.2 שנ') ל‑`api/check-text` → **Claude (`claude-opus-5-5`, effort low, structured output, fallbacks "default")** מסמן משפטים שנראים כטעות זיהוי (לא סגנון/סלנג/פיסוק) + סיבה קצרה + הצעה לתיקון. אדום = Claude חושב שיש טעות; כתום = הזיהוי עצמו לא היה בטוח (confidence < 0.6). הסימון מצויר **בתוך הטקסט** (`HighlightTextarea` — backdrop מאחורי textarea שקוף שגדל עם התוכן) ונעלם כשמתקנים. רשימת "כדאי לבדוק": החלף בהצעה / סמן לתיקון / זה בסדר. "בדוק את הטקסט" בודק גם טקסט מוקלד/מודבק.
+  - **בלי `ANTHROPIC_API_KEY` ב‑Vercel** → השרת מחזיר `available:false` ומסומן רק כתום (confidence). השרת מאמת JWT של Supabase — רק משתמשי האפליקציה.
+  - **תמונות:** "הוסף תמונות" → `uploadVisionImage` → נשמרות כ‑`visionImage` בסוף הרשומה.
+  - **טיוטה** נשמרת ב‑localStorage (`journal-add-draft:v1:<uid>`) בכל שינוי — סגירה לא מאבדת כלום. Ctrl/⌘+Enter = שמור. אחרי שמירה הרשומה נפתחת בקורא.
 - **"קפוץ לתאריך" (`JumpToDateSheet`):** כל שנה כגריד 12 חודשים; חודשים עם רשומות מודגשים + ספירה.
 - **דסקטופ:** `max-w-3xl`, כרטיסים בגריד של 2 עמודות (חזון חודשי ברוחב מלא).
 
@@ -349,7 +358,7 @@
 - **טריגר סנכרון:** כל כתיבה מוצלחת ב‑`vision/mutations.ts` קוראת ל‑`requestGoogleDocsSync()` (debounce 6 שניות; flush ב‑`pagehide`/מעבר לרקע). no-op למשתמשים לא מחוברים.
 - **טבלה:** `google_docs_links` (מיגרציות `0055` + `0056`) — RLS מופעל **בלי policies** + revoke מ‑anon/authenticated: אף לקוח לא יכול לקרוא את ה‑refresh token מה‑DB; רק ה‑service role ניגש. **`0056` נותנת ל‑service_role הרשאות במפורש** — בפרויקט הזה טבלה חדשה לא מקבלת אותן אוטומטית (בלי זה: שגיאה 42501 והאפליקציה הציגה "בקרוב"). **כל טבלה שהשרת צריך — לוודא/להוסיף `grant ... to service_role`** (גם טבלאות ישנות: ל‑`vision_entries` חסר SELECT עד מיגרציה `0057`; עוד הרבה טבלאות בלי הרשאות service_role — זה בסדר כל עוד השרת לא נוגע בהן).
 - **שגיאות Google** מתורגמות להודעה ברורה (`driveError`): Drive API לא מופעל / חסרה הרשאה / Google לא זמין. כשל ביצירת המסמך הראשון לא מבטל את החיבור — נשמר `last_error` והסנכרון הבא מנסה שוב.
-- **env בשרת:** `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (אותו OAuth client של ספק Google ב‑Supabase; ל‑client יש 2 סודות פעילים — אחד של Supabase ואחד של Vercel). **env בדפדפן:** `VITE_GOOGLE_PICKER_API_KEY`. ב‑Google Cloud: Drive API + **Docs API** + Picker API מופעלים, scope `drive.file` במסך ההסכמה, האפליקציה ב‑Production.
+- **env בשרת:** `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (אותו OAuth client של ספק Google ב‑Supabase; ל‑client יש 2 סודות פעילים — אחד של Supabase ואחד של Vercel). **env בדפדפן:** `VITE_GOOGLE_PICKER_API_KEY`. **env לבדיקת הקראה (`api/check-text`):** `ANTHROPIC_API_KEY`. ב‑Google Cloud: Drive API + **Docs API** + Picker API מופעלים, scope `drive.file` במסך ההסכמה, האפליקציה ב‑Production.
 
 ---
 
