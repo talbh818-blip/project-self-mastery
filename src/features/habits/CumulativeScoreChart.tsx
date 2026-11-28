@@ -49,6 +49,7 @@ export function CumulativeScoreChart({
   points,
   headerExtra,
   baseOffset = 0,
+  fill = false,
 }: {
   points: PointSeries;
   headerExtra?: ReactNode;
@@ -59,6 +60,9 @@ export function CumulativeScoreChart({
    * Defaults to 0 — callers that don't have an adjustment can ignore it.
    */
   baseOffset?: number;
+  /** Desktop: the card fills its parent's height and the line stretches to
+   *  use it (instead of the fixed phone height). */
+  fill?: boolean;
 }) {
   const [mode, setMode] = useState<Mode>('all');
 
@@ -117,7 +121,11 @@ export function CumulativeScoreChart({
   // Always derive from the raw "all" series, then apply the same offset.
   const last = Math.round(points[points.length - 1].value + baseOffset);
   return (
-    <div className="rounded-2xl border border-surface-border bg-surface-card p-3">
+    <div
+      className={`rounded-2xl border border-surface-border bg-surface-card p-3 ${
+        fill ? 'h-full min-h-0 flex flex-col' : ''
+      }`}
+    >
       {/* Header row: title on the visual right (RTL: first child), the mode
           toggle in the middle, and the running total on the visual left. */}
       <div className="flex items-center justify-between gap-2 mb-2">
@@ -135,7 +143,7 @@ export function CumulativeScoreChart({
       <svg
         viewBox={`0 0 ${W} ${H}`}
         preserveAspectRatio="none"
-        className="w-full h-20 mt-2"
+        className={fill ? 'w-full flex-1 min-h-[60px] mt-2' : 'w-full h-20 mt-2'}
       >
         <defs>
           <linearGradient id="scoreFill" x1="0" y1="0" x2="0" y2="1">
@@ -151,6 +159,8 @@ export function CumulativeScoreChart({
           strokeWidth="2"
           strokeLinejoin="round"
           strokeLinecap="round"
+          // A stretched (fill) chart scales unevenly — keep the line crisp.
+          vectorEffect={fill ? 'non-scaling-stroke' : undefined}
         />
       </svg>
     </div>

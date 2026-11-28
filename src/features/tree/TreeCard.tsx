@@ -156,6 +156,76 @@ const TREE_BY_STAGE: Record<Stage, () => React.ReactElement> = {
   4: MatureTree,
 };
 
+// ── Shared tree state (V2 economy) ───────────────────────────────────────────
+// The plantings ledger drives everything: the monthly ladder position, the
+// 10-trees-a-month cap, and the carryover bank. cycle_score_floor is a FROZEN
+// legacy value — it only feeds the one-time opening bank (v1 points not yet
+// spent at the epoch) and must never be rewritten. Used by the phone TreeCard
+// and the desktop TreeHeroPanel so both show the same tree.
+function useTreeState(userId: string, v1Total: number, v2Total: number) {
+  // trees_planted lives on the profile row in Supabase so admin can edit it
+  // (and so it survives across devices). Writes go through the profile, then
+  // refresh().
+  const { profile, refresh } = useCurrentProfile();
+  const treesPlanted = profile?.trees_planted ?? 0;
+  const treePlacements: TreePlacement[] = profile?.tree_placements ?? [];
+  const cycleScoreFloor = profile?.cycle_score_floor ?? 0;
+
+  const [plantings, setPlantings] = useState<TreePlanting[] | null>(null);
+  const loadPlantings = useCallback(async () => {
+    if (!userId) return;
+    const { data, error } = await supabase
+      .from('tree_plantings')
+      .select('id,user_id,planted_at,price')
+      .eq('user_id', userId)
+      .order('planted_at', { ascending: true });
+    if (error) {
+      console.error('[TreeCard] tree_plantings load failed:', error);
+      return;
+    }
+    setPlantings((data ?? []) as TreePlanting[]);
+  }, [userId]);
+  useEffect(() => {
+    void loadPlantings();
+  }, [loadPlantings]);
+
+  const economy = computeTreeEconomy({
+    v1Total,
+    v2Total,
+    scoreAdjustment: profile?.score_adjustment ?? 0,
+    cycleScoreFloor,
+    plantings: plantings ?? [],
+    today: new Date(),
+  });
+
+  /** Monthly cap reached — the meter aims at next month's first tree. */
+  const monthCapped = economy.nextPrice === null;
+  const cycleTarget = economy.nextPrice ?? TREE_PRICES[0];
+  const stageThresholds = stageThresholdsFor(cycleTarget);
+
+  /** Spendable points (carryover included). */
+  const cycleScore = Math.round(economy.bank);
+  const isMature = !monthCapped && economy.bank >= cycleTarget;
+  const stage = stageFor(Math.min(cycleScore, cycleTarget), stageThresholds);
+  const progressPct = isMature
+    ? 100
+    : Math.round(Math.min(1, economy.bank / cycleTarget) * 100);
+
+  return {
+    refresh,
+    treesPlanted,
+    treePlacements,
+    plantings,
+    loadPlantings,
+    monthCapped,
+    cycleTarget,
+    stageThresholds,
+    isMature,
+    stage,
+    progressPct,
+  };
+}
+
 // ── Component ────────────────────────────────────────────────────────────────
 
 type ScoreAnim = { key: number; delta: number } | null;
@@ -184,13 +254,20 @@ export function TreeCard({
   scoreAnim,
   ready = true,
 }: Props) {
-  // ── Persistence ──────────────────────────────────────────────────────────
-  // trees_planted now lives on the profile row in Supabase so admin can edit
-  // it (and so it survives across devices). We mirror it into local state for
-  // snappy UI; writes go through the profile, then refresh().
-  const { profile, refresh } = useCurrentProfile();
-  const treesPlanted = profile?.trees_planted ?? 0;
-  const treePlacements: TreePlacement[] = profile?.tree_placements ?? [];
+  // ── Tree state (V2 economy) — shared with the desktop TreeHeroPanel ─────
+  const {
+    refresh,
+    treesPlanted,
+    treePlacements,
+    plantings,
+    loadPlantings,
+    monthCapped,
+    cycleTarget,
+    stageThresholds,
+    isMature,
+    stage,
+    progressPct,
+  } = useTreeState(userId, v1Total, v2Total);
 
   // ── First-time tooltip ───────────────────────────────────────────────────
   const [showTooltip, setShowTooltip] = useState<boolean>(
@@ -236,53 +313,6 @@ export function TreeCard({
     const t = setTimeout(() => setBarPulse(false), 650);
     return () => clearTimeout(t);
   }, [scoreAnim]);
-
-  // ── Tree state (V2 economy) ──────────────────────────────────────────────
-  // The plantings ledger drives everything: the monthly ladder position, the
-  // 10-trees-a-month cap, and the carryover bank. cycle_score_floor is a
-  // FROZEN legacy value — it only feeds the one-time opening bank (v1 points
-  // not yet spent at the epoch) and must never be rewritten.
-  const cycleScoreFloor = profile?.cycle_score_floor ?? 0;
-
-  const [plantings, setPlantings] = useState<TreePlanting[] | null>(null);
-  const loadPlantings = useCallback(async () => {
-    if (!userId) return;
-    const { data, error } = await supabase
-      .from('tree_plantings')
-      .select('id,user_id,planted_at,price')
-      .eq('user_id', userId)
-      .order('planted_at', { ascending: true });
-    if (error) {
-      console.error('[TreeCard] tree_plantings load failed:', error);
-      return;
-    }
-    setPlantings((data ?? []) as TreePlanting[]);
-  }, [userId]);
-  useEffect(() => {
-    void loadPlantings();
-  }, [loadPlantings]);
-
-  const economy = computeTreeEconomy({
-    v1Total,
-    v2Total,
-    scoreAdjustment: profile?.score_adjustment ?? 0,
-    cycleScoreFloor,
-    plantings: plantings ?? [],
-    today: new Date(),
-  });
-
-  /** Monthly cap reached — the meter aims at next month's first tree. */
-  const monthCapped = economy.nextPrice === null;
-  const cycleTarget = economy.nextPrice ?? TREE_PRICES[0];
-  const stageThresholds = stageThresholdsFor(cycleTarget);
-
-  /** Spendable points (carryover included). */
-  const cycleScore = Math.round(economy.bank);
-  const isMature = !monthCapped && economy.bank >= cycleTarget;
-  const stage = stageFor(Math.min(cycleScore, cycleTarget), stageThresholds);
-  const progressPct = isMature
-    ? 100
-    : Math.round(Math.min(1, economy.bank / cycleTarget) * 100);
 
   // Next stage threshold / pts remaining — reserved for future "X more pts" label
   // const nextThreshold = !isMature ? (stageThresholds.find((t) => t > cycleScore) ?? cycleTarget) : cycleTarget;
@@ -1435,49 +1465,26 @@ function writeGrowingPos(userId: string, p: TreePlacement | null) {
   }
 }
 
-function TreeFieldModal({
-  open,
-  onClose,
-  totalScore,
+// ── Planting flow (shared) ──────────────────────────────────────────────────
+// The "plant your tree" action (ledger insert + trees_planted bump + new
+// placement, with the confetti phase) and the drag-to-rearrange persistence.
+// Used by the phone popup (TreeFieldModal) and the desktop TreeHeroPanel.
+function useTreePlanting({
+  userId,
+  isMature,
   treesPlanted,
   treePlacements,
-  stage,
-  stageLabel,
   cycleTarget,
-  progressPct,
-  isMature,
-  monthCapped,
-  userId,
   onPlanted,
 }: {
-  open: boolean;
-  onClose: () => void;
-  totalScore: number;
+  userId: string;
+  isMature: boolean;
   treesPlanted: number;
   treePlacements: TreePlacement[];
-  stage: Stage;
-  stageLabel: string;
   cycleTarget: number;
-  progressPct: number;
-  isMature: boolean;
-  /** The 10-trees-a-month cap is hit — planting opens again next month. */
-  monthCapped: boolean;
-  userId: string;
-  /** Called after trees_planted has been bumped in Supabase so the parent
-   *  can refresh the profile. */
+  /** Called after the DB write lands so the parent can refresh. */
   onPlanted: () => void | Promise<void>;
 }) {
-  // Lock body scroll while the modal is open so the page underneath can't
-  // bounce around (especially on mobile).
-  useEffect(() => {
-    if (!open) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [open]);
-
   // ── Planting choreography ────────────────────────────────────────────────
   // `plantingPhase` drives what the IsometricField and overlay layer render
   // during the animation. We snapshot `treesPlanted` at the moment the
@@ -1627,6 +1634,76 @@ function TreeFieldModal({
     await onPlanted();
     return true;
   };
+
+  return {
+    plantingPhase,
+    startPlanting,
+    growingPlacement,
+    persistGrowing,
+    persistPlacements,
+    isAnimating,
+  };
+}
+
+function TreeFieldModal({
+  open,
+  onClose,
+  totalScore,
+  treesPlanted,
+  treePlacements,
+  stage,
+  stageLabel,
+  cycleTarget,
+  progressPct,
+  isMature,
+  monthCapped,
+  userId,
+  onPlanted,
+}: {
+  open: boolean;
+  onClose: () => void;
+  totalScore: number;
+  treesPlanted: number;
+  treePlacements: TreePlacement[];
+  stage: Stage;
+  stageLabel: string;
+  cycleTarget: number;
+  progressPct: number;
+  isMature: boolean;
+  /** The 10-trees-a-month cap is hit — planting opens again next month. */
+  monthCapped: boolean;
+  userId: string;
+  /** Called after trees_planted has been bumped in Supabase so the parent
+   *  can refresh the profile. */
+  onPlanted: () => void | Promise<void>;
+}) {
+  // Lock body scroll while the modal is open so the page underneath can't
+  // bounce around (especially on mobile).
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [open]);
+
+  // Planting flow + drag persistence — shared with the desktop TreeHeroPanel.
+  const {
+    plantingPhase,
+    startPlanting,
+    growingPlacement,
+    persistGrowing,
+    persistPlacements,
+    isAnimating,
+  } = useTreePlanting({
+    userId,
+    isMature,
+    treesPlanted,
+    treePlacements,
+    cycleTarget,
+    onPlanted,
+  });
 
   // Enter / exit animation lifecycle.
   // We keep the modal mounted for ~200ms after `open` flips to false so the
@@ -1969,5 +2046,211 @@ export function TreeFieldInline({
         onGrowingPlacementChange={persistGrowing}
       />
     </div>
+  );
+}
+
+// ============================================================================
+// TreeHeroPanel — the DESKTOP Habits screen's "החלקה שלי", always open on the
+// page (no popup). Info on the right (mission line, total score, trees
+// planted, growth stage + meter, the plant button when the tree is ripe) and
+// the live isometric plot on the left — draggable and plantable, exactly like
+// the phone popup. Height is set by the parent; the plot scales to fill it.
+// ============================================================================
+export function TreeHeroPanel({
+  totalScore,
+  v1Total,
+  v2Total,
+  userId,
+  scoreAnim,
+  ready = true,
+}: Props) {
+  const {
+    refresh,
+    treesPlanted,
+    treePlacements,
+    plantings,
+    loadPlantings,
+    monthCapped,
+    cycleTarget,
+    stageThresholds,
+    isMature,
+    stage,
+    progressPct,
+  } = useTreeState(userId, v1Total, v2Total);
+
+  const {
+    plantingPhase,
+    startPlanting,
+    growingPlacement,
+    persistGrowing,
+    persistPlacements,
+    isAnimating,
+  } = useTreePlanting({
+    userId,
+    isMature,
+    treesPlanted,
+    treePlacements,
+    cycleTarget,
+    onPlanted: async () => {
+      await Promise.all([refresh(), loadPlantings()]);
+    },
+  });
+
+  // Meter pulse when points come in (same cue as the phone card).
+  const [barPulse, setBarPulse] = useState(false);
+  const lastBarKeyRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!scoreAnim || scoreAnim.delta <= 0) return;
+    if (scoreAnim.key === lastBarKeyRef.current) return;
+    lastBarKeyRef.current = scoreAnim.key;
+    setBarPulse(true);
+    const t = setTimeout(() => setBarPulse(false), 650);
+    return () => clearTimeout(t);
+  }, [scoreAnim]);
+
+  // The plot keeps its natural shape: its box takes the panel's height and
+  // derives the width from the plate's aspect ratio (capped by the space).
+  const grid = gridSizeFor(treesPlanted);
+  const fieldAspect = `${plateW(grid)} / ${totalH(grid)}`;
+
+  if (!ready || plantings === null) {
+    return (
+      <section className="h-full rounded-3xl border border-surface-border bg-surface-card flex overflow-hidden">
+        <div className="w-[42%] p-5 space-y-3 animate-pulse">
+          <div className="h-3 w-20 rounded bg-surface-raised" />
+          <div className="h-4 w-48 rounded bg-surface-raised" />
+          <div className="h-8 w-28 rounded bg-surface-raised mt-6" />
+          <div className="h-2 w-full rounded-full bg-surface-raised mt-6" />
+        </div>
+        <div className="flex-1 m-4 rounded-2xl bg-surface-raised/60 animate-pulse" />
+      </section>
+    );
+  }
+
+  return (
+    <>
+      <section
+        className="h-full rounded-3xl border border-surface-border bg-surface-card flex overflow-hidden"
+        aria-label="החלקה שלי"
+      >
+        {/* ── Info (right in RTL) ──────────────────────────────────────── */}
+        <div className="w-[42%] min-w-[240px] max-w-[340px] shrink-0 flex flex-col justify-between gap-2 ps-5 pe-3 py-3.5">
+          <div>
+            <p className="text-[11px] font-semibold tracking-wide text-forest-500">
+              החלקה שלי
+            </p>
+            <h2 className="mt-1 text-[15px] leading-snug font-semibold text-ink-100">
+              על כל עץ דיגיטלי שתשתול כאן
+              <br />
+              ישתל עץ אמיתי באפריקה <Emoji emoji="🌱" size={15} />
+            </h2>
+          </div>
+
+          {/* Score + trees planted */}
+          <div className="flex items-end gap-6">
+            <div>
+              <div className="text-[11px] text-ink-300 mb-1">ניקוד כולל</div>
+              <div className="relative text-[30px] font-extrabold leading-none tabular-nums text-ink-100">
+                {totalScore.toLocaleString('he-IL')}
+                {scoreAnim && (
+                  <span
+                    key={`hero-delta-${scoreAnim.key}`}
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute font-bold text-base tabular-nums whitespace-nowrap ${
+                      scoreAnim.delta > 0
+                        ? 'text-forest-500 animate-score-float'
+                        : 'text-red-400 animate-score-flash-down'
+                    }`}
+                    style={{ left: '50%', top: 0 }}
+                  >
+                    {scoreAnim.delta > 0 ? `+${scoreAnim.delta}` : scoreAnim.delta}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="pb-0.5">
+              <div className="text-[11px] text-ink-300 mb-1">עצים שתולים</div>
+              <div className="inline-flex items-center gap-1.5 text-xl font-bold leading-none tabular-nums text-ink-100">
+                <Emoji emoji="🌳" size={18} />
+                {treesPlanted}
+              </div>
+            </div>
+          </div>
+
+          {/* Growth stage + meter, or the plant button once the tree is ripe */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-xs font-semibold text-ink-100">
+                {STAGE_LABELS[stage]}
+              </span>
+              {isMature ? (
+                <span className="text-[11px] font-bold text-forest-500 inline-flex items-center gap-1">
+                  מוכן לשתילה! <Emoji emoji="🎉" size={12} />
+                </span>
+              ) : (
+                <span className="text-[11px] font-semibold tabular-nums text-ink-300">
+                  {progressPct}%
+                </span>
+              )}
+            </div>
+            {isMature && plantingPhase === 'idle' ? (
+              <button
+                type="button"
+                onClick={startPlanting}
+                className="w-full h-9 rounded-xl bg-forest-500 hover:bg-forest-400 active:scale-[0.98] transition-all text-on-accent text-sm font-bold shadow-md flex items-center justify-center gap-1.5 btn-shimmer"
+              >
+                <Emoji emoji="🌍" size={15} />
+                <span>שתול את העץ שלך</span>
+              </button>
+            ) : (
+              <div className="relative h-2 rounded-full bg-surface-raised overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-700 ${
+                    isMature ? 'bg-forest-400' : 'bg-forest-600'
+                  } ${barPulse ? 'animate-bar-pulse' : ''}`}
+                  style={{ width: `${progressPct}%` }}
+                />
+                {stageThresholds.slice(1).map((threshold) => (
+                  <span
+                    key={threshold}
+                    className="absolute top-0 bottom-0 w-px bg-surface-card/60"
+                    style={{ left: `${(threshold / cycleTarget) * 100}%` }}
+                  />
+                ))}
+              </div>
+            )}
+            {monthCapped && (
+              <p className="mt-1.5 text-[10.5px] text-ink-300 leading-snug">
+                שתלת את כל 10 העצים של החודש — השתילה נפתחת שוב בחודש הבא.
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* ── The plot (left) ──────────────────────────────────────────── */}
+        <div
+          className="flex-1 min-w-0 flex items-center justify-center px-3 py-2"
+          style={{
+            background:
+              'radial-gradient(ellipse 70% 75% at 50% 58%, rgba(77,167,106,0.16), transparent 72%)',
+          }}
+        >
+          <div className="h-full max-w-full" style={{ aspectRatio: fieldAspect }}>
+            <IsometricField
+              treesPlanted={treesPlanted}
+              currentStage={stage}
+              placements={treePlacements}
+              onPlacementsChange={isAnimating ? undefined : persistPlacements}
+              growingPlacement={growingPlacement}
+              onGrowingPlacementChange={isAnimating ? undefined : persistGrowing}
+            />
+          </div>
+        </div>
+      </section>
+
+      {plantingPhase === 'celebrating' && (
+        <BottomConfetti durationMs={PLANT_CELEBRATION_MS} />
+      )}
+    </>
   );
 }

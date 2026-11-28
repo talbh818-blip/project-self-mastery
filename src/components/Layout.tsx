@@ -74,7 +74,12 @@ function LayoutShell() {
   // owner can preview the mobile look via the nav toggle. Give the wide routes
   // the FULL width; each re-constrains its own inner layout, so phones are
   // unaffected.
+  // Habits desktop is a one-screen dashboard (plot + habit table + data
+  // column) sized to the viewport — wide, and with a bottom runway that
+  // exactly clears the nav so the page itself never scrolls.
+  const habitsDesktop = pathname === '/' && mode === 'desktop';
   const wideContainer =
+    habitsDesktop ||
     pathname === '/vision' ||
     (pathname === '/journal' && mode === 'desktop') ||
     (pathname === '/admin' && mode === 'desktop');
@@ -169,13 +174,15 @@ function LayoutShell() {
       <main
         ref={mainRef}
         className={`flex-1 mx-auto w-full pt-5 ${
-          adminDesktop ? 'px-0' : 'px-3 sm:px-4'
+          adminDesktop ? 'px-0' : habitsDesktop ? 'px-6' : 'px-3 sm:px-4'
         } ${
           wideContainer ? 'max-w-none' : 'max-w-md'
         } ${
           visionDesktop
               ? 'min-h-screen pb-20'
-              : 'pb-24 min-h-screen'
+              : habitsDesktop
+                ? 'min-h-screen pb-[80px]'
+                : 'pb-24 min-h-screen'
         }`}
       >
         {/* App-wide safety net: a crash on any screen shows a recoverable
