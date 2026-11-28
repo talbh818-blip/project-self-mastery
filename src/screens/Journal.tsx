@@ -28,9 +28,12 @@ import { useAuth } from '../hooks/useAuth';
 import { useVisionLayoutPref } from '../features/vision/useVisionLayoutPref';
 import { CompassLoader } from '../components/CompassLoader';
 import {
+  deleteJournalEntry,
   fetchJournalRows,
   getCachedJournal,
+  restoreJournalEntry,
   setJournalFavorite,
+  type DeletedEntry,
 } from '../features/journal/queries';
 import {
   groupJournal,
@@ -172,6 +175,50 @@ export function Journal() {
     },
     [uid],
   );
+
+  // ── Delete (with a few seconds of "בטל") ────────────────────────────────
+  const [toast, setToast] = useState<{ text: string; undo?: DeletedEntry } | null>(null);
+  const toastTimer = useRef<number | null>(null);
+  const showToast = (t: { text: string; undo?: DeletedEntry }) => {
+    setToast(t);
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), t.undo ? 8000 : 3500);
+  };
+  useEffect(
+    () => () => {
+      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    },
+    [],
+  );
+
+  const deleteItem = (it: JournalItem) => {
+    if (!uid) return;
+    setReaderIndex(null);
+    const before = rows;
+    setRows((rs) => rs.filter((r) => !(r.scope === it.scope && r.period_key === it.periodKey)));
+    deleteJournalEntry(uid, it.scope, it.periodKey)
+      .then((full) => showToast({ text: 'הרשומה נמחקה', undo: full ?? undefined }))
+      .catch((err) => {
+        console.error('[journal] delete failed', err);
+        setRows(before);
+        showToast({ text: 'המחיקה נכשלה — נסה שוב' });
+      });
+  };
+
+  const undoDelete = (row: DeletedEntry) => {
+    if (!uid) return;
+    setToast(null);
+    restoreJournalEntry(uid, row)
+      .then(() => fetchJournalRows(uid))
+      .then((r) => {
+        setRows(r);
+        showToast({ text: 'הרשומה שוחזרה' });
+      })
+      .catch((err) => {
+        console.error('[journal] undo failed', err);
+        showToast({ text: 'השחזור נכשל' });
+      });
+  };
 
   // ── Derived timeline ────────────────────────────────────────────────────
   const allItems = useMemo(() => toJournalItems(rows), [rows]);
@@ -535,7 +582,27 @@ export function Journal() {
         onIndex={setReaderIndex}
         onClose={() => setReaderIndex(null)}
         onToggleFavorite={toggleFavorite}
+        onDelete={deleteItem}
       />
+      {toast && (
+        <div
+          role="status"
+          className="fixed z-[60] bottom-24 left-1/2 -translate-x-1/2 flex items-center gap-4 rounded-full bg-ink-100 text-surface-base pl-2 pr-5 h-12 shadow-2xl animate-modal-rise-in"
+        >
+          <span className="text-[14px] font-medium whitespace-nowrap">{toast.text}</span>
+          {toast.undo ? (
+            <button
+              type="button"
+              onClick={() => undoDelete(toast.undo as DeletedEntry)}
+              className="h-9 px-4 rounded-full text-[14px] font-bold underline underline-offset-4 hover:bg-black/10 transition-colors"
+            >
+              בטל
+            </button>
+          ) : (
+            <span className="w-1" />
+          )}
+        </div>
+      )}
       <JumpToDateSheet
         open={jumpOpen}
         years={allYears}
