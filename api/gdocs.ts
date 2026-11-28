@@ -13,10 +13,15 @@
 //                                   by the journal — the app warns about that
 //                                   and asks for confirmation first.
 //   • sync        → re-render the user's WHOLE journal (every non-empty
-//                   vision_entries row) as HTML and replace the doc's content
-//                   via a Drive import (HTML → Google Doc conversion). A full
-//                   re-render each time is what makes the doc a 1:1 mirror —
-//                   edits, deletions and new entries all land identically.
+//                   vision_entries row) with the Google Docs API:
+//                     – tab 1 "יומן": title + "updated at" + a note;
+//                     – then one tab per year, newest year first; inside a
+//                       year, entries in writing order (oldest → newest).
+//                   Each entry = a one-line header (full date · kind, 14pt on
+//                   a soft colour) + its text (10pt). NO heading styles, so
+//                   Docs builds no outline clutter. A year tab whose text did
+//                   not change is left alone; the rest is rewritten, which is
+//                   what keeps the doc a 1:1 mirror.
 //   • disconnect  → revoke the Google grant + forget it. The doc itself stays
 //                   in the user's Drive (it's theirs).
 //
@@ -27,9 +32,9 @@
 // GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET — the SAME OAuth client Supabase's
 // Google provider uses (a refresh token is bound to the client that minted it).
 //
-// The timeline grouping + labels are a PORT of src/features/journal/timeline.ts
-// (kept in this single file on purpose — Vercel functions are bundled per
-// file). Keep the two in sync so the doc reads exactly like the "יומן" screen.
+// The period labels/rules mirror src/features/journal/timeline.ts (kept in
+// this single file on purpose — Vercel functions are bundled per file).
+// Needs the Google Drive API AND the Google Docs API enabled in Cloud.
 // ============================================================================
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -88,7 +93,11 @@ async function driveError(where: string, res: Response): Promise<DriveError> {
   const text = await res.text().catch(() => '');
   console.error(`[gdocs] ${where}: ${res.status} ${text.slice(0, 500)}`);
   if (res.status === 403 && /accessNotConfigured|SERVICE_DISABLED|has not been used|is disabled/i.test(text)) {
-    return new DriveError('Google Drive API לא מופעל בפרויקט ב-Google Cloud');
+    return new DriveError(
+      /docs\.googleapis\.com/i.test(text)
+        ? 'Google Docs API לא מופעל בפרויקט ב-Google Cloud'
+        : 'Google Drive API לא מופעל בפרויקט ב-Google Cloud',
+    );
   }
   if (res.status === 403 && /insufficient|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(text)) {
     return new DriveError('חסרה הרשאת גישה ל-Drive — נתק וחבר מחדש');
@@ -149,25 +158,13 @@ async function existingDoc(token: string, docId: string): Promise<DocInfo | null
   };
 }
 
-async function createDoc(token: string, html: string): Promise<DocInfo> {
-  const boundary = `----journal${Date.now().toString(36)}`;
-  const body =
-    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
-    JSON.stringify({ name: DOC_NAME, mimeType: GDOC_MIME }) +
-    `\r\n--${boundary}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n` +
-    html +
-    `\r\n--${boundary}--`;
-  const res = await fetch(
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': `multipart/related; boundary=${boundary}`,
-      },
-      body,
-    },
-  );
+/** A new, empty Google Doc in the user's Drive (the Docs API fills it). */
+async function createDoc(token: string): Promise<DocInfo> {
+  const res = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,webViewLink', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: DOC_NAME, mimeType: GDOC_MIME }),
+  });
   if (!res.ok) throw await driveError('create', res);
   const f = (await res.json()) as { id: string; webViewLink?: string };
   return {
@@ -177,22 +174,6 @@ async function createDoc(token: string, html: string): Promise<DocInfo> {
   };
 }
 
-/** Replace the doc's entire content with freshly-converted HTML. */
-async function replaceDoc(token: string, docId: string, html: string): Promise<void> {
-  const res = await fetch(
-    `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(docId)}?uploadType=media`,
-    {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'text/html; charset=UTF-8',
-      },
-      body: html,
-    },
-  );
-  if (!res.ok) throw await driveError('update', res);
-}
-
 async function revoke(refreshToken: string): Promise<void> {
   await fetch(
     `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(refreshToken)}`,
@@ -200,7 +181,10 @@ async function revoke(refreshToken: string): Promise<void> {
   ).catch(() => {});
 }
 
-// ─── Timeline (PORT of src/features/journal/timeline.ts) ────────────────────
+// ─── Journal model (server-side cousin of src/features/journal/timeline.ts) ─
+// The DOC reads like a diary: one tab per year, entries in writing order
+// (oldest → newest inside the year). The app's screen is newest-first; the
+// labels/period math below follow the same rules as timeline.ts.
 
 type Scope = 'yearly' | 'monthly' | 'weekly' | 'daily';
 type EntryRow = { scope: Scope; period_key: string; icon: string | null; content: unknown };
@@ -208,10 +192,11 @@ type Item = {
   scope: Scope;
   icon: string | null;
   content: unknown;
+  /** Ascending sort key inside its year. */
   sortKey: string;
   year: number;
-  month: number;
-  title: string;
+  /** Full date, e.g. "יום שישי, 28 בנובמבר 2026". */
+  dateLabel: string;
 };
 
 const HEB_MONTHS = [
@@ -220,31 +205,49 @@ const HEB_MONTHS = [
 ];
 const HEB_WEEKDAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
 const KIND_LABEL: Record<Scope, string> = {
-  daily: 'יומן',
+  daily: 'journaling',
   weekly: 'חזון שבועי',
   monthly: 'חזון חודשי',
   yearly: 'חזון שנתי',
 };
+
+type RGB = { red: number; green: number; blue: number };
+const hex = (h: string): RGB => ({
+  red: parseInt(h.slice(1, 3), 16) / 255,
+  green: parseInt(h.slice(3, 5), 16) / 255,
+  blue: parseInt(h.slice(5, 7), 16) / 255,
+});
+/** Soft "light 3" background per kind (Google Docs palette) for entry headers. */
+const KIND_BG: Record<Scope, RGB> = {
+  daily: hex('#d9ead3'),
+  weekly: hex('#cfe2f3'),
+  monthly: hex('#fce5cd'),
+  yearly: hex('#d9d2e9'),
+};
+const GREY = hex('#6f7a74');
 
 function ymd(key: string) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
   return m ? { y: Number(m[1]), m: Number(m[2]) - 1, d: Number(m[3]) } : null;
 }
 
-function weekTitle(key: string): string {
+/** "שבוע 22–28 בנובמבר 2026" / "שבוע 29 בנובמבר – 5 בדצמבר 2026". */
+function weekLabel(key: string): string {
   const s = ymd(key);
   if (!s) return 'שבוע';
   const t = new Date(Date.UTC(s.y, s.m, s.d + 6));
-  const e = { m: t.getUTCMonth(), d: t.getUTCDate() };
-  if (e.m === s.m) return `שבוע ${s.d}–${e.d} ב${HEB_MONTHS[s.m]}`;
-  return `שבוע ${s.d} ב${HEB_MONTHS[s.m]} – ${e.d} ב${HEB_MONTHS[e.m]}`;
+  const e = { y: t.getUTCFullYear(), m: t.getUTCMonth(), d: t.getUTCDate() };
+  if (e.y !== s.y) return `שבוע ${s.d} ב${HEB_MONTHS[s.m]} ${s.y} – ${e.d} ב${HEB_MONTHS[e.m]} ${e.y}`;
+  if (e.m === s.m) return `שבוע ${s.d}–${e.d} ב${HEB_MONTHS[s.m]} ${s.y}`;
+  return `שבוע ${s.d} ב${HEB_MONTHS[s.m]} – ${e.d} ב${HEB_MONTHS[e.m]} ${s.y}`;
 }
 
-function dayTitle(key: string): string {
+/** "יום שישי, 28 בנובמבר 2026". */
+function dayLabel(key: string): string {
   const p = ymd(key);
   if (!p) return 'יום';
   const wd = new Date(Date.UTC(p.y, p.m, p.d)).getUTCDay();
-  return `יום ${HEB_WEEKDAYS[wd]}, ${p.d} ב${HEB_MONTHS[p.m]}`;
+  return `יום ${HEB_WEEKDAYS[wd]}, ${p.d} ב${HEB_MONTHS[p.m]} ${p.y}`;
 }
 
 function isEmpty(content: unknown): boolean {
@@ -253,6 +256,10 @@ function isEmpty(content: unknown): boolean {
     if (has || !n || typeof n !== 'object') return;
     const x = n as { type?: string; text?: string; content?: unknown[] };
     if (x.type === 'text' && typeof x.text === 'string' && x.text.trim()) {
+      has = true;
+      return;
+    }
+    if (x.type === 'visionImage') {
       has = true;
       return;
     }
@@ -270,33 +277,50 @@ function toItems(rows: EntryRow[]): Item[] {
     if (r.scope === 'yearly') {
       const y = Number(key);
       if (!Number.isFinite(y)) continue;
-      out.push({ ...r, sortKey: `${key}-99-99`, year: y, month: -1, title: `חזון שנתי ${key}` });
+      out.push({ ...r, sortKey: `${key}-00-00`, year: y, dateLabel: key });
     } else if (r.scope === 'monthly') {
       const m = /^(\d{4})-(\d{2})$/.exec(key);
       if (!m) continue;
       const mi = Number(m[2]) - 1;
-      out.push({ ...r, sortKey: `${key}-99`, year: Number(m[1]), month: mi, title: `חזון חודשי · ${HEB_MONTHS[mi]}` });
+      // '-00' → the month's vision opens the month.
+      out.push({ ...r, sortKey: `${key}-00`, year: Number(m[1]), dateLabel: `${HEB_MONTHS[mi]} ${m[1]}` });
     } else {
       const p = ymd(key);
       if (!p) continue;
       out.push({
         ...r,
-        sortKey: key,
+        // A week's vision opens its week (before that Sunday's journaling).
+        sortKey: `${key}-${r.scope === 'weekly' ? 0 : 1}`,
         year: p.y,
-        month: p.m,
-        title: r.scope === 'weekly' ? weekTitle(key) : dayTitle(key),
+        dateLabel: r.scope === 'weekly' ? weekLabel(key) : dayLabel(key),
       });
     }
   }
-  out.sort((a, b) => {
-    if (a.year !== b.year) return b.year - a.year;
-    if (a.sortKey !== b.sortKey) return a.sortKey < b.sortKey ? 1 : -1;
-    return a.scope === 'daily' ? -1 : 1;
-  });
+  out.sort((a, b) => a.year - b.year || (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
   return out;
 }
 
-// ─── Tiptap JSON → HTML (RTL) ───────────────────────────────────────────────
+// ─── Tiptap JSON → plain paragraphs + styles (Docs API) ────────────────────
+
+type Run = {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  size?: number;
+  color?: RGB;
+  bg?: RGB;
+};
+type Bullet = 'BULLET_DISC_CIRCLE_SQUARE' | 'NUMBERED_DECIMAL_ALPHA_ROMAN';
+type Para = {
+  runs: Run[];
+  bullet?: Bullet;
+  /** Paragraphs of ONE list share a group id (each list gets its own bullets). */
+  listGroup?: number;
+  spaceAbove?: number;
+  spaceBelow?: number;
+};
 
 type PM = {
   type?: string;
@@ -306,129 +330,372 @@ type PM = {
   content?: PM[];
 };
 
-const esc = (s: string) =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** Control chars (incl. newlines) would split paragraphs / break indices. */
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, ' ');
 
-const P = 'dir="rtl" style="direction:rtl;text-align:right;"';
-
-function inline(nodes: PM[] | undefined): string {
-  if (!Array.isArray(nodes)) return '';
-  return nodes
-    .map((n) => {
-      if (n.type === 'hardBreak') return '<br>';
-      if (n.type === 'text' && typeof n.text === 'string') {
-        let h = esc(n.text);
-        for (const m of n.marks ?? []) {
-          if (m.type === 'bold') h = `<b>${h}</b>`;
-          else if (m.type === 'italic') h = `<i>${h}</i>`;
-          else if (m.type === 'underline') h = `<u>${h}</u>`;
-          else if (m.type === 'strike') h = `<s>${h}</s>`;
-          else if (m.type === 'highlight') {
-            const c = typeof m.attrs?.color === 'string' ? m.attrs.color : '#fde68a';
-            h = `<span style="background-color:${esc(c)};">${h}</span>`;
-          }
-        }
-        return h;
-      }
-      return inline(n.content);
-    })
-    .join('');
+function cssColor(v: unknown): RGB | undefined {
+  return typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? hex(v) : undefined;
 }
 
-function block(n: PM): string {
-  switch (n.type) {
-    case 'paragraph': {
-      const h = inline(n.content);
-      return `<p ${P}>${h || '&nbsp;'}</p>`;
+/** Inline nodes → lines of runs (a hardBreak starts a new line/paragraph). */
+function inlineLines(nodes: PM[] | undefined, base: Partial<Run> = {}): Run[][] {
+  const lines: Run[][] = [[]];
+  for (const n of nodes ?? []) {
+    if (n.type === 'hardBreak') {
+      lines.push([]);
+    } else if (n.type === 'text' && typeof n.text === 'string') {
+      const r: Run = { ...base, text: clean(n.text) };
+      for (const m of n.marks ?? []) {
+        if (m.type === 'bold') r.bold = true;
+        else if (m.type === 'italic') r.italic = true;
+        else if (m.type === 'underline') r.underline = true;
+        else if (m.type === 'strike') r.strike = true;
+        else if (m.type === 'highlight') r.bg = cssColor(m.attrs?.color) ?? hex('#fde68a');
+      }
+      lines[lines.length - 1].push(r);
+    } else if (Array.isArray(n.content)) {
+      const sub = inlineLines(n.content, base);
+      lines[lines.length - 1].push(...sub[0]);
+      lines.push(...sub.slice(1));
     }
+  }
+  return lines;
+}
+
+let listSeq = 0;
+
+function blockParas(n: PM): Para[] {
+  switch (n.type) {
+    case 'paragraph':
+      return inlineLines(n.content).map((runs) => ({ runs }));
     case 'heading':
-      return `<p ${P}><b>${inline(n.content)}</b></p>`;
+      return inlineLines(n.content, { bold: true }).map((runs) => ({ runs }));
     case 'bulletList':
     case 'orderedList': {
-      const tag = n.type === 'bulletList' ? 'ul' : 'ol';
-      const items = (n.content ?? [])
-        .map((li) => `<li ${P}>${(li.content ?? []).map((b) => inline(b.content)).join('<br>')}</li>`)
-        .join('');
-      return `<${tag} dir="rtl">${items}</${tag}>`;
+      const bullet: Bullet =
+        n.type === 'bulletList' ? 'BULLET_DISC_CIRCLE_SQUARE' : 'NUMBERED_DECIMAL_ALPHA_ROMAN';
+      const listGroup = ++listSeq;
+      const out: Para[] = [];
+      for (const li of n.content ?? []) {
+        for (const b of li.content ?? []) {
+          if (b.type === 'bulletList' || b.type === 'orderedList') {
+            out.push(...blockParas(b)); // nested list → its own (flat) list
+          } else {
+            for (const runs of inlineLines(b.content)) out.push({ runs, bullet, listGroup });
+          }
+        }
+      }
+      return out;
     }
     case 'taskList':
-      return (n.content ?? [])
-        .map(
-          (li) =>
-            `<p ${P}>${li.attrs?.checked === true ? '☑' : '☐'} ${(li.content ?? [])
-              .map((b) => inline(b.content))
-              .join(' ')}</p>`,
-        )
-        .join('');
+      return (n.content ?? []).map((li) => {
+        const runs: Run[] = [{ text: li.attrs?.checked === true ? '☑ ' : '☐ ' }];
+        for (const b of li.content ?? []) runs.push(...inlineLines(b.content).flat());
+        return { runs };
+      });
     case 'visionQuestion':
       return typeof n.attrs?.text === 'string'
-        ? `<p ${P}><b><i>${esc(n.attrs.text)}</i></b></p>`
-        : '';
+        ? [{ runs: [{ text: clean(n.attrs.text), bold: true, italic: true }] }]
+        : [];
     case 'visionImage':
-      return `<p ${P}><i>[תמונה]</i></p>`;
+      return [{ runs: [{ text: '[תמונה]', italic: true, color: GREY }] }];
     default:
-      return Array.isArray(n.content) ? `<p ${P}>${inline(n.content)}</p>` : '';
+      if (!Array.isArray(n.content)) return [];
+      // Block containers (blockquote …) → their blocks; inline-only → a line.
+      return n.content.some((c) => c.type === 'paragraph' || c.type?.endsWith('List'))
+        ? n.content.flatMap(blockParas)
+        : inlineLines(n.content).map((runs) => ({ runs }));
   }
 }
 
-function contentHtml(content: unknown): string {
+const paraText = (p: Para) => p.runs.map((r) => r.text).join('');
+
+/** Entry body: no leading/trailing blank lines, at most one blank in a row. */
+function contentParas(content: unknown): Para[] {
   const doc = content as PM | null;
-  if (!doc || !Array.isArray(doc.content)) return '';
-  return doc.content.map(block).join('');
+  const all = Array.isArray(doc?.content) ? doc.content.flatMap(blockParas) : [];
+  const out: Para[] = [];
+  for (const p of all) {
+    const blank = paraText(p).trim() === '' && !p.bullet;
+    if (blank && (out.length === 0 || paraText(out[out.length - 1]).trim() === '')) continue;
+    out.push(blank ? { runs: [] } : p);
+  }
+  while (out.length && paraText(out[out.length - 1]).trim() === '') out.pop();
+  return out;
 }
 
 /** A raw emoji icon is worth carrying into the doc; a Lucide icon NAME isn't. */
 function iconPrefix(icon: string | null): string {
   if (!icon || /^[A-Za-z0-9]+$/.test(icon)) return '';
-  return `${esc(icon)} `;
+  return `${clean(icon)} `;
 }
 
-function entryHtml(it: Item, level: 'h2' | 'h3'): string {
-  return (
-    `<${level} ${P}>${iconPrefix(it.icon)}${esc(it.title)}</${level}>` +
-    `<p ${P}><span style="color:#7a8a80;font-size:9pt;">${KIND_LABEL[it.scope]}</span></p>` +
-    contentHtml(it.content) +
-    `<p ${P}>&nbsp;</p>`
-  );
+const INTRO_TAB_TITLE = 'יומן';
+
+function introParas(stamp: string, empty: boolean): Para[] {
+  const paras: Para[] = [
+    { runs: [{ text: DOC_NAME, bold: true, size: 18 }], spaceBelow: 6 },
+    { runs: [{ text: `גיבוי אוטומטי מהאפליקציה · עודכן ${stamp}`, color: GREY }] },
+    {
+      runs: [
+        {
+          text: 'המסמך הזה הוא שכפול של היומן באפליקציה ומתעדכן אוטומטית. שינויים שנעשים כאן יוחלפו בסנכרון הבא — כתוב באפליקציה.',
+          color: GREY,
+        },
+      ],
+    },
+  ];
+  if (empty) paras.push({ runs: [{ text: 'עוד לא נכתב כלום ביומן.' }], spaceAbove: 12 });
+  return paras;
 }
 
-function renderJournalHtml(rows: EntryRow[]): string {
-  const items = toItems(rows);
+function yearParas(year: number, items: Item[]): Para[] {
+  const paras: Para[] = [{ runs: [{ text: String(year), bold: true, size: 20 }], spaceBelow: 4 }];
+  for (const it of items) {
+    const bg = KIND_BG[it.scope];
+    paras.push({
+      runs: [
+        { text: ` ${iconPrefix(it.icon)}${it.dateLabel}`, bold: true, size: 14, bg },
+        { text: ` · ${KIND_LABEL[it.scope]} `, size: 14, bg },
+      ],
+      spaceAbove: 18,
+      spaceBelow: 6,
+    });
+    paras.push(...contentParas(it.content));
+  }
+  return paras;
+}
+
+// ─── Google Docs API: one intro tab + one tab per year ─────────────────────
+
+type DocTab = {
+  tabProperties: { tabId: string; title?: string };
+  childTabs?: DocTab[];
+  documentTab?: {
+    body?: {
+      content?: {
+        endIndex?: number;
+        paragraph?: { elements?: { textRun?: { content?: string } }[] };
+      }[];
+    };
+  };
+};
+
+const DOCS_API = 'https://docs.googleapis.com/v1/documents';
+
+async function getDocTabs(token: string, docId: string): Promise<DocTab[]> {
+  const res = await fetch(`${DOCS_API}/${encodeURIComponent(docId)}?includeTabsContent=true`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw await driveError('docs get', res);
+  return ((await res.json()) as { tabs?: DocTab[] }).tabs ?? [];
+}
+
+type BatchReply = { addDocumentTab?: { tabProperties?: { tabId?: string } } };
+
+async function batchUpdate(token: string, docId: string, requests: unknown[]): Promise<BatchReply[]> {
+  if (requests.length === 0) return [];
+  const res = await fetch(`${DOCS_API}/${encodeURIComponent(docId)}:batchUpdate`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requests }),
+  });
+  if (!res.ok) throw await driveError('docs update', res);
+  return ((await res.json()) as { replies?: BatchReply[] }).replies ?? [];
+}
+
+/** End index of a tab's body (an empty tab is a lone "\n" → 2). */
+function tabEnd(t: DocTab): number {
+  const c = t.documentTab?.body?.content ?? [];
+  return c.length ? (c[c.length - 1].endIndex ?? 2) : 2;
+}
+
+/** A tab's current plain text (to skip rewriting years that didn't change). */
+function tabText(t: DocTab): string {
+  let s = '';
+  for (const el of t.documentTab?.body?.content ?? []) {
+    for (const e of el.paragraph?.elements ?? []) s += e.textRun?.content ?? '';
+  }
+  return s;
+}
+
+/** The last paragraph must carry text so whole-tab ranges reach it. */
+function trimTail(paras: Para[]): Para[] {
+  const list = [...paras];
+  while (list.length && paraText(list[list.length - 1]) === '') list.pop();
+  return list;
+}
+
+const parasText = (paras: Para[]) => trimTail(paras).map(paraText).join('\n');
+
+/** Replace a tab's whole content with `paras`, styled. */
+function tabRequests(tabId: string, endIndex: number, paras: Para[]): unknown[] {
+  const list = trimTail(paras);
+  const reqs: unknown[] = [];
+  if (endIndex - 1 > 1) {
+    reqs.push({ deleteContentRange: { range: { tabId, startIndex: 1, endIndex: endIndex - 1 } } });
+  }
+  const text = parasText(list);
+  if (!text) return reqs;
+  reqs.push({ insertText: { location: { tabId, index: 1 }, text } });
+
+  const whole = { tabId, startIndex: 1, endIndex: 1 + text.length };
+  // Reset everything (old headings → normal text, so Docs builds no outline).
+  reqs.push({ deleteParagraphBullets: { range: whole } });
+  reqs.push({
+    updateParagraphStyle: {
+      range: whole,
+      paragraphStyle: {
+        namedStyleType: 'NORMAL_TEXT',
+        direction: 'RIGHT_TO_LEFT',
+        alignment: 'START',
+        lineSpacing: 115,
+        spaceAbove: { magnitude: 0, unit: 'PT' },
+        spaceBelow: { magnitude: 2, unit: 'PT' },
+      },
+      fields: 'namedStyleType,direction,alignment,lineSpacing,spaceAbove,spaceBelow',
+    },
+  });
+  reqs.push({
+    updateTextStyle: {
+      range: whole,
+      textStyle: { bold: false, italic: false, underline: false, strikethrough: false, fontSize: { magnitude: 10, unit: 'PT' } },
+      fields: 'bold,italic,underline,strikethrough,fontSize,backgroundColor,foregroundColor',
+    },
+  });
+
+  let at = 1;
+  const bullets: { bullet: Bullet; group: number; start: number; end: number }[] = [];
+  for (const p of list) {
+    const len = paraText(p).length;
+    const start = at;
+    if (p.spaceAbove !== undefined || p.spaceBelow !== undefined) {
+      const style: Record<string, unknown> = {};
+      const fields: string[] = [];
+      if (p.spaceAbove !== undefined) {
+        style.spaceAbove = { magnitude: p.spaceAbove, unit: 'PT' };
+        fields.push('spaceAbove');
+      }
+      if (p.spaceBelow !== undefined) {
+        style.spaceBelow = { magnitude: p.spaceBelow, unit: 'PT' };
+        fields.push('spaceBelow');
+      }
+      reqs.push({
+        updateParagraphStyle: {
+          range: { tabId, startIndex: start, endIndex: start + Math.max(len, 1) },
+          paragraphStyle: style,
+          fields: fields.join(','),
+        },
+      });
+    }
+    for (const r of p.runs) {
+      const s = at;
+      at += r.text.length;
+      if (!r.text) continue;
+      const style: Record<string, unknown> = {};
+      const fields: string[] = [];
+      if (r.bold) (style.bold = true), fields.push('bold');
+      if (r.italic) (style.italic = true), fields.push('italic');
+      if (r.underline) (style.underline = true), fields.push('underline');
+      if (r.strike) (style.strikethrough = true), fields.push('strikethrough');
+      if (r.size) (style.fontSize = { magnitude: r.size, unit: 'PT' }), fields.push('fontSize');
+      if (r.color) (style.foregroundColor = { color: { rgbColor: r.color } }), fields.push('foregroundColor');
+      if (r.bg) (style.backgroundColor = { color: { rgbColor: r.bg } }), fields.push('backgroundColor');
+      if (fields.length) {
+        reqs.push({
+          updateTextStyle: { range: { tabId, startIndex: s, endIndex: at }, textStyle: style, fields: fields.join(',') },
+        });
+      }
+    }
+    if (p.bullet && p.listGroup !== undefined && len > 0) {
+      const last = bullets[bullets.length - 1];
+      if (last && last.group === p.listGroup && last.end + 1 === start) last.end = start + len;
+      else bullets.push({ bullet: p.bullet, group: p.listGroup, start, end: start + len });
+    }
+    at += 1; // the paragraph's "\n"
+  }
+  // Bullets last — they never shift indices (no leading tabs in our text).
+  for (const b of bullets) {
+    reqs.push({
+      createParagraphBullets: { range: { tabId, startIndex: b.start, endIndex: b.end }, bulletPreset: b.bullet },
+    });
+  }
+  return reqs;
+}
+
+/** Make the doc = [intro tab, newest year, …, oldest year]. Years whose text
+ *  didn't change are left alone; the intro (with its "updated" stamp) is
+ *  always rewritten. */
+async function renderDoc(token: string, docId: string, items: Item[]): Promise<void> {
+  listSeq = 0;
+  const tabs = await getDocTabs(token, docId);
+  if (tabs.length === 0) throw new DriveError('המסמך ב-Google Docs לא נמצא');
+  const intro = tabs[0];
+  const years = [...new Set(items.map((i) => i.year))].sort((a, b) => b - a);
+  const byYear = new Map(years.map((y) => [y, items.filter((i) => i.year === y)]));
+
+  // 1) Structure: rename the intro tab, drop stray tabs, add missing years.
+  const structure: unknown[] = [];
+  if (intro.tabProperties.title !== INTRO_TAB_TITLE) {
+    structure.push({
+      updateDocumentTabProperties: {
+        tabProperties: { tabId: intro.tabProperties.tabId, title: INTRO_TAB_TITLE },
+        fields: 'title',
+      },
+    });
+  }
+  const dropChildren = (t: DocTab) => {
+    for (const c of t.childTabs ?? []) structure.push({ deleteTab: { tabId: c.tabProperties.tabId } });
+  };
+  dropChildren(intro);
+  const kept = new Map<number, DocTab>();
+  for (const t of tabs.slice(1)) {
+    const title = (t.tabProperties.title ?? '').trim();
+    const y = /^\d{4}$/.test(title) ? Number(title) : NaN;
+    if (byYear.has(y) && !kept.has(y)) {
+      kept.set(y, t);
+      dropChildren(t);
+    } else {
+      structure.push({ deleteTab: { tabId: t.tabProperties.tabId } });
+    }
+  }
+  const added: number[] = [];
+  for (const y of years) {
+    if (kept.has(y)) continue;
+    // Newer years come first; at this point every newer year's tab exists.
+    const index = 1 + years.filter((o) => o > y).length;
+    structure.push({ addDocumentTab: { tabProperties: { title: String(y), index } } });
+    added.push(y);
+  }
+  const replies = await batchUpdate(token, docId, structure);
+  const newTabId = new Map<number, string>();
+  let ai = 0;
+  for (const r of replies) {
+    const id = r?.addDocumentTab?.tabProperties?.tabId;
+    if (id && ai < added.length) newTabId.set(added[ai++], id);
+  }
+
+  // 2) Content.
   const stamp = new Intl.DateTimeFormat('he-IL', {
     timeZone: TZ,
     dateStyle: 'long',
     timeStyle: 'short',
   }).format(new Date());
-
-  let body =
-    `<h1 ${P}>${esc(DOC_NAME)}</h1>` +
-    `<p ${P}><span style="color:#7a8a80;">גיבוי אוטומטי מהאפליקציה · עודכן ${esc(stamp)}</span></p>` +
-    `<p ${P}><span style="color:#7a8a80;">המסמך הזה הוא שכפול של היומן באפליקציה ומתעדכן אוטומטית. שינויים שנעשים כאן יוחלפו בסנכרון הבא — כתוב באפליקציה.</span></p>`;
-
-  if (items.length === 0) {
-    body += `<p ${P}>עוד לא נכתב כלום ביומן.</p>`;
+  const content: unknown[] = [
+    ...tabRequests(intro.tabProperties.tabId, tabEnd(intro), introParas(stamp, items.length === 0)),
+  ];
+  for (const y of years) {
+    const paras = yearParas(y, byYear.get(y) ?? []);
+    const old = kept.get(y);
+    if (old) {
+      if (tabText(old) === `${parasText(paras)}\n`) continue; // unchanged year
+      content.push(...tabRequests(old.tabProperties.tabId, tabEnd(old), paras));
+    } else {
+      const id = newTabId.get(y);
+      if (id) content.push(...tabRequests(id, 2, paras));
+    }
   }
-
-  let year: number | null = null;
-  let month: number | null = null;
-  for (const it of items) {
-    if (it.year !== year) {
-      year = it.year;
-      month = null;
-      body += `<h1 ${P}>${year}</h1>`;
-    }
-    if (it.scope === 'yearly') {
-      body += entryHtml(it, 'h2');
-      continue;
-    }
-    if (it.month !== month) {
-      month = it.month;
-      body += `<h2 ${P}>${HEB_MONTHS[it.month]} ${it.year}</h2>`;
-    }
-    body += entryHtml(it, 'h3');
-  }
-
-  return `<!DOCTYPE html><html lang="he" dir="rtl"><head><meta charset="utf-8"></head><body dir="rtl" style="direction:rtl;">${body}</body></html>`;
+  await batchUpdate(token, docId, content);
 }
 
 // ─── Actions ────────────────────────────────────────────────────────────────
@@ -462,12 +729,12 @@ async function sync(db: SupabaseClient, link: LinkRow): Promise<Status> {
     .select('scope, period_key, icon, content')
     .eq('user_id', link.user_id);
   if (error) throw error;
-  const html = renderJournalHtml((rows ?? []) as EntryRow[]);
+  const items = toItems((rows ?? []) as EntryRow[]);
 
   // Re-use the doc if it's still there; recreate it if the user deleted it.
   let doc = link.doc_id ? await existingDoc(token, link.doc_id) : null;
-  if (doc) await replaceDoc(token, doc.id, html);
-  else doc = await createDoc(token, html);
+  if (!doc) doc = await createDoc(token);
+  await renderDoc(token, doc.id, items);
 
   const now = new Date().toISOString();
   await db
