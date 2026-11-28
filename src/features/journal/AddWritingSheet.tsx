@@ -542,7 +542,7 @@ export function AddWritingSheet({
               {smartOff && (
                 <p className="mt-2 text-[11.5px] text-ink-500 flex items-center gap-1.5">
                   <Sparkles size={12} />
-                  הבדיקה החכמה (Claude) עוד לא מופעלת — כרגע מסומנות בכתום רק מילים שהזיהוי לא היה בטוח בהן.
+                  בכתום: מה שמנוע ההקראה לא היה בטוח בו. לבדיקה מלאה — אחרי השמירה בקש מ-Claude בצ׳אט לעבור על מה שהוספת.
                 </p>
               )}
             </section>
