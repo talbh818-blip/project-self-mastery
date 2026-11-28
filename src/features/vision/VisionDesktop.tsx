@@ -77,6 +77,7 @@ export function VisionDesktop({ ctl }: { ctl: VisionController }) {
     setAnchor,
     goToPeriod: ctlGoToPeriod,
     periodKey,
+    focusDay,
     locked,
     entry,
     loading,
@@ -199,6 +200,7 @@ export function VisionDesktop({ ctl }: { ctl: VisionController }) {
   ) : (
     <VisionEditorDesktop
       resetKey={`${level}:${periodKey}:${contentVersion}`}
+      focusDay={focusDay}
       scope={level}
       zoomDir={zoomDir}
       initialContent={entry?.content ?? null}

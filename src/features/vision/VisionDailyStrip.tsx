@@ -70,11 +70,15 @@ function readSavedDrawerOpen(userId: string | null): boolean | null {
 export function VisionDailyStrip({
   userId,
   weekKey,
+  initialDay = null,
   onDailyRegister,
   onDailyFocus,
 }: {
   userId: string | null;
   weekKey: string;
+  /** Open THIS day (if it belongs to the week and isn't in the future) instead
+   *  of the default — used by the "יומן" → "ערוך בחזון" deep-link. */
+  initialDay?: string | null;
   /** Register / clear the daily editor as the toolbar's focus target. */
   onDailyRegister: (target: DailyToolbarTarget | null) => void;
   /** The daily surface gained focus → the toolbar should drive it. */
@@ -89,29 +93,42 @@ export function VisionDailyStrip({
   // A day is ALWAYS open: today for the current week, else the latest non-future
   // day of the week (a past week opens on its Saturday); a fully-future week has
   // nothing to open.
+  const forcedDay =
+    initialDay && dayKeys.includes(initialDay) && !isFuturePeriod('daily', initialDay, today)
+      ? initialDay
+      : null;
   const defaultSelected = useMemo(() => {
+    if (forcedDay) return forcedDay;
     if (dayKeys.includes(todayKey)) return todayKey;
     for (let i = days.length - 1; i >= 0; i--) {
       if (!isFuturePeriod('daily', days[i].key, today)) return days[i].key;
     }
     return null;
-  }, [days, dayKeys, todayKey, today]);
+  }, [forcedDay, days, dayKeys, todayKey, today]);
   // `activeDay` is the day the editor holds; `open` is whether its drawer is
   // expanded. A fresh week lands on its default day, open. Tapping the open day
   // again collapses the drawer (tap once more to reopen); tapping another day
   // opens that one.
   const [activeDay, setActiveDay] = useState<string | null>(defaultSelected);
   const [open, setOpen] = useState<boolean>(() =>
-    defaultSelected === null ? false : readSavedDrawerOpen(userId) ?? true,
+    defaultSelected === null
+      ? false
+      : forcedDay
+        ? true // deep-linked to a day → show it, whatever the saved drawer state
+        : readSavedDrawerOpen(userId) ?? true,
   );
   // On a week change (or once auth resolves), re-apply the remembered choice:
   // a day is active, and the drawer opens the way the user last left it.
   useEffect(() => {
     setActiveDay(defaultSelected);
     setOpen(
-      defaultSelected === null ? false : readSavedDrawerOpen(userId) ?? true,
+      defaultSelected === null
+        ? false
+        : forcedDay
+          ? true
+          : readSavedDrawerOpen(userId) ?? true,
     );
-  }, [defaultSelected, userId]);
+  }, [defaultSelected, forcedDay, userId]);
 
   const setOpenPersist = useCallback(
     (next: boolean) => {

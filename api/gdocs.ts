@@ -36,6 +36,8 @@ type Status = {
   docUrl: string | null;
   lastSyncedAt: string | null;
   lastError: string | null;
+  /** false = this deployment isn't configured for Google Docs (env missing). */
+  available?: boolean;
 };
 
 type LinkRow = {
@@ -67,6 +69,25 @@ function toStatus(row: LinkRow | null): Status {
 // ─── Google OAuth / Drive ───────────────────────────────────────────────────
 
 class GoogleRevoked extends Error {}
+
+/** A Drive/Docs failure with a message the USER can act on (Hebrew). */
+class DriveError extends Error {}
+
+/** Turn a Google API error response into an actionable message. */
+async function driveError(where: string, res: Response): Promise<DriveError> {
+  const text = await res.text().catch(() => '');
+  console.error(`[gdocs] ${where}: ${res.status} ${text.slice(0, 500)}`);
+  if (res.status === 403 && /accessNotConfigured|SERVICE_DISABLED|has not been used|is disabled/i.test(text)) {
+    return new DriveError('Google Drive API לא מופעל בפרויקט ב-Google Cloud');
+  }
+  if (res.status === 403 && /insufficient|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(text)) {
+    return new DriveError('חסרה הרשאת גישה ל-Drive — נתק וחבר מחדש');
+  }
+  if (res.status === 429 || res.status >= 500) {
+    return new DriveError('Google לא זמין כרגע — ננסה שוב בשמירה הבאה');
+  }
+  return new DriveError('הסנכרון ל-Google Docs נכשל');
+}
 
 async function accessTokenFrom(refreshToken: string): Promise<string> {
   const res = await fetch('https://oauth2.googleapis.com/token', {
@@ -100,7 +121,7 @@ async function existingDoc(
     { headers: { Authorization: `Bearer ${token}` } },
   );
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`drive get: ${res.status}`);
+  if (!res.ok) throw await driveError('get', res);
   const f = (await res.json()) as { id: string; trashed?: boolean; webViewLink?: string };
   if (f.trashed) return null;
   return { id: f.id, url: f.webViewLink ?? `https://docs.google.com/document/d/${f.id}/edit` };
@@ -125,7 +146,7 @@ async function createDoc(token: string, html: string): Promise<{ id: string; url
       body,
     },
   );
-  if (!res.ok) throw new Error(`drive create: ${res.status} ${await res.text()}`);
+  if (!res.ok) throw await driveError('create', res);
   const f = (await res.json()) as { id: string; webViewLink?: string };
   return { id: f.id, url: f.webViewLink ?? `https://docs.google.com/document/d/${f.id}/edit` };
 }
@@ -143,7 +164,7 @@ async function replaceDoc(token: string, docId: string, html: string): Promise<v
       body: html,
     },
   );
-  if (!res.ok) throw new Error(`drive update: ${res.status} ${await res.text()}`);
+  if (!res.ok) throw await driveError('update', res);
 }
 
 async function revoke(refreshToken: string): Promise<void> {
@@ -437,10 +458,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
   const url = process.env.SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceKey || !process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
-    res.status(500).json({ error: 'החיבור ל-Google Docs עדיין לא הוגדר בשרת' });
+  const configured = !!(
+    url &&
+    serviceKey &&
+    process.env.GOOGLE_CLIENT_ID &&
+    process.env.GOOGLE_CLIENT_SECRET
+  );
+  if (!configured) {
+    // Not set up yet: `status` answers normally (so the UI can say "בקרוב"
+    // instead of offering a button that can only fail); everything else 503s.
+    const action = (req.body as { action?: string } | undefined)?.action;
+    if (action === 'status') res.status(200).json({ ...DISCONNECTED, available: false });
+    else res.status(503).json({ error: 'הגיבוי ל-Google Docs עוד לא זמין' });
     return;
   }
+  if (!url || !serviceKey) return; // narrowed above — keeps TS happy
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
 
   // Authenticate the caller from THEIR Supabase session — every action is
@@ -485,8 +517,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           { onConflict: 'user_id' },
         );
         if (error) throw error;
-        const link = await loadLink(db, userId);
-        res.status(200).json(await sync(db, link as LinkRow));
+        const link = (await loadLink(db, userId)) as LinkRow;
+        try {
+          res.status(200).json(await sync(db, link));
+        } catch (err) {
+          // Linked, but the first doc couldn't be written (e.g. Drive API off).
+          // Keep the link and surface why — the next save / "סנכרן עכשיו"
+          // retries once the cause is fixed.
+          const msg = err instanceof DriveError ? err.message : 'יצירת המסמך נכשלה';
+          await db.from('google_docs_links').update({ last_error: msg }).eq('user_id', userId);
+          res.status(200).json({ ...toStatus(link), lastError: msg });
+        }
         return;
       }
       case 'sync': {
@@ -498,9 +539,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         try {
           res.status(200).json(await sync(db, link));
         } catch (err) {
-          const msg = String((err as Error).message ?? err).slice(0, 300);
+          if (!(err instanceof DriveError)) console.error('[gdocs] sync', err);
+          const msg = err instanceof DriveError ? err.message : 'הסנכרון האחרון נכשל';
           await db.from('google_docs_links').update({ last_error: msg }).eq('user_id', userId);
-          res.status(200).json({ ...toStatus(link), lastError: 'הסנכרון האחרון נכשל' });
+          res.status(200).json({ ...toStatus(link), lastError: msg });
         }
         return;
       }

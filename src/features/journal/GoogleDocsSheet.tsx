@@ -51,6 +51,9 @@ export function GoogleDocsSheet({
 
   const connected = status?.connected === true;
   const loading = status === null;
+  // Server not configured for Google Docs yet → explain instead of offering a
+  // button that would only fail after a whole OAuth round-trip.
+  const unavailable = !connected && status?.available === false;
 
   return (
     <div
@@ -87,9 +90,20 @@ export function GoogleDocsSheet({
             </p>
           </div>
 
-          {loading ? (
-            <div className="flex justify-center py-6 text-ink-300">
+          {loading || (busy === 'connecting' && !connected) ? (
+            <div className="flex flex-col items-center gap-2 py-6 text-ink-300">
               <Loader2 size={22} className="animate-spin" />
+              {busy === 'connecting' && (
+                <span className="text-[12.5px]">יוצר את המסמך בדרייב שלך…</span>
+              )}
+            </div>
+          ) : unavailable ? (
+            <div className="rounded-2xl border border-surface-border bg-surface-raised/40 px-4 py-4 text-center">
+              <div className="text-sm font-medium text-ink-100">בקרוב</div>
+              <p className="text-[12.5px] text-ink-300 mt-1 leading-snug">
+                הגיבוי ל-Google Docs עוד לא זמין. ברגע שיופעל, אפשר יהיה לחבר
+                אותו מכאן בלחיצה אחת.
+              </p>
             </div>
           ) : connected ? (
             <>

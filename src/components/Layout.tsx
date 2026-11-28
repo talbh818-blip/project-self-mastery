@@ -11,6 +11,7 @@ import {
   useVisionLayoutPref,
 } from '../features/vision/useVisionLayoutPref';
 import { useReminderScheduler } from '../features/notifications/delivery';
+import { useGoogleDocsReturn } from '../features/journal/gdocs';
 
 // Routes where the brand header (compass + app name) is hidden. Content-dense
 // screens omit it to claim the vertical space — Habits (home), Vision (the
@@ -54,6 +55,10 @@ function LayoutShell() {
   // "משתמש" → התראות) at their chosen day/time while the app is open. Lives
   // here so it runs on every tab, not only the Habits screen.
   useReminderScheduler();
+
+  // After the "connect Google Docs" OAuth round-trip lands on the origin, go
+  // back to the screen the user started it from (Journal / User).
+  useGoogleDocsReturn();
 
   // The brand header (compass + app name) is hidden on the content-dense
   // screens listed above.

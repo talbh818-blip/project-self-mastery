@@ -12,9 +12,19 @@
 // (access only to files this app creates — never the rest of the Drive), with
 // offline access so Google hands back a refresh token. The token goes straight
 // to the server and is stored in a table no browser can read (see migration
-// 0055); the browser only ever sees status (connected / doc link / last sync).
+// 0055); the app only ever reads status (connected / doc link / last sync).
+//
+// Round-trip details:
+//   • redirectTo is the bare ORIGIN — the same URL the normal login uses, so it
+//     is guaranteed to be on Supabase's redirect allow-list. Where to go back to
+//     (the screen the user started from) is remembered in sessionStorage and
+//     applied in-app by `useGoogleDocsReturn` (mounted in the Layout).
+//   • `login_hint` pins Google's account picker to the signed-in user's email
+//     so the round-trip can't silently switch app accounts; if it still comes
+//     back as a different user, we refuse to link and say so.
 // ============================================================================
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from '../../lib/supabase';
 
@@ -23,23 +33,42 @@ export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const PENDING_KEY = 'gdocs:connect-pending';
 const CONNECTED_KEY = 'gdocs:connected';
 const SYNC_DEBOUNCE_MS = 6000;
+/** A pending round-trip older than this is stale (user abandoned it). */
+const PENDING_MAX_AGE_MS = 15 * 60_000;
 
 export type GdocsStatus = {
   connected: boolean;
   docUrl: string | null;
   lastSyncedAt: string | null;
   lastError: string | null;
+  /** false = the server isn't configured for Google Docs yet (feature off). */
+  available?: boolean;
 };
+
+type Pending = { uid: string; returnTo: string; at: number };
 
 type State = {
   status: GdocsStatus | null; // null = not loaded yet
   busy: 'connecting' | 'syncing' | 'disconnecting' | null;
   error: string | null;
+  /** Set when returning from the OAuth round-trip: the screen we came back to
+   *  should open the Google Docs sheet to show the outcome. */
+  sheetRequested: boolean;
+  /** Where to navigate after the round-trip (consumed by the Layout). */
+  returnTo: string | null;
+};
+
+const INITIAL: State = {
+  status: null,
+  busy: null,
+  error: null,
+  sheetRequested: false,
+  returnTo: null,
 };
 
 // ─── Tiny shared store (User row + Journal sheet read the same state) ──────
 
-let state: State = { status: null, busy: null, error: null };
+let state: State = INITIAL;
 const listeners = new Set<() => void>();
 function setState(patch: Partial<State>) {
   state = { ...state, ...patch };
@@ -53,23 +82,44 @@ function setState(patch: Partial<State>) {
   listeners.forEach((l) => l());
 }
 
-export function useGoogleDocs() {
+function useStore(): State {
   const [, force] = useState(0);
   useEffect(() => {
     const l = () => force((n) => n + 1);
     listeners.add(l);
-    if (state.status === null && !loadingStatus) void refreshGoogleDocsStatus();
     return () => {
       listeners.delete(l);
     };
   }, []);
+  return state;
+}
+
+export function useGoogleDocs() {
+  const s = useStore();
+  useEffect(() => {
+    if (state.status === null && !loadingStatus) void refreshGoogleDocsStatus();
+  }, []);
   return {
-    ...state,
+    ...s,
     connect: startGoogleDocsConnect,
     disconnect: disconnectGoogleDocs,
     syncNow: () => syncGoogleDocsNow(true),
     refresh: refreshGoogleDocsStatus,
+    /** Acknowledge a `sheetRequested` (the screen opened the sheet). */
+    consumeSheetRequest: () => setState({ sheetRequested: false }),
   };
+}
+
+/** Mounted once inside the router (Layout): after the OAuth round-trip lands
+ *  on the origin, take the user back to the screen they connected from. */
+export function useGoogleDocsReturn(): void {
+  const navigate = useNavigate();
+  const { returnTo } = useStore();
+  useEffect(() => {
+    if (!returnTo) return;
+    setState({ returnTo: null });
+    if (window.location.pathname !== returnTo) navigate(returnTo, { replace: true });
+  }, [returnTo, navigate]);
 }
 
 // ─── Server calls ───────────────────────────────────────────────────────────
@@ -91,14 +141,26 @@ async function call<T>(
     },
     body: JSON.stringify({ action, ...body }),
   });
-  const json = (await res.json().catch(() => ({}))) as T & { error?: string };
+  // No API behind this URL (e.g. local `vite` dev) answers with the SPA's
+  // index.html — treat anything that isn't JSON as "unavailable".
+  if (!(res.headers.get('content-type') ?? '').includes('application/json')) {
+    throw new Error('השרת לא זמין');
+  }
+  const json = (await res.json()) as T & { error?: string };
   if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
   return json;
 }
 
-/** Sign-out: forget the previous user's link state. */
+const errMsg = (err: unknown) => String((err as Error)?.message ?? err);
+
+/** Sign-out: forget the previous user's link state and any pending sync. */
 export function resetGoogleDocsState(): void {
-  state = { status: null, busy: null, error: null };
+  if (syncTimer !== null) {
+    window.clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  syncAgain = false;
+  state = INITIAL;
   try {
     localStorage.removeItem(CONNECTED_KEY);
   } catch {
@@ -112,42 +174,76 @@ export async function refreshGoogleDocsStatus(): Promise<void> {
   loadingStatus = true;
   try {
     const status = await call<GdocsStatus>('status');
+    // A connect/disconnect in flight owns the outcome — a status read that
+    // raced it (e.g. fired on mount right after the OAuth return) must not
+    // overwrite the fresher result.
+    if (state.busy === 'connecting' || state.busy === 'disconnecting') return;
     setState({ status });
-  } catch (err) {
-    // Server not configured / offline — show "not connected" rather than spin.
-    setState({
-      status: state.status ?? {
-        connected: false,
-        docUrl: null,
-        lastSyncedAt: null,
-        lastError: null,
-      },
-      error: state.status ? state.error : String((err as Error).message ?? err),
-    });
+  } catch {
+    // Server unreachable — show "not available" rather than spin forever.
+    if (!state.status) {
+      setState({
+        status: {
+          connected: false,
+          docUrl: null,
+          lastSyncedAt: null,
+          lastError: null,
+          available: false,
+        },
+      });
+    }
   } finally {
     loadingStatus = false;
   }
 }
 
 /** Kick off the OAuth round-trip that grants `drive.file` + offline access.
- *  Lands back on /journal, where the session handler below finishes it. */
+ *  Lands back on the origin; the session handler below finishes it. */
 export async function startGoogleDocsConnect(): Promise<void> {
   setState({ busy: 'connecting', error: null });
-  try {
-    sessionStorage.setItem(PENDING_KEY, '1');
-  } catch {
-    /* ignore */
+  const { data } = await supabase.auth.getSession();
+  const user = data.session?.user;
+  if (!user) {
+    setState({ busy: null, error: 'צריך להיות מחובר כדי לחבר גיבוי' });
+    return;
   }
+  const pending: Pending = {
+    uid: user.id,
+    returnTo: window.location.pathname,
+    at: Date.now(),
+  };
+  try {
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+  } catch {
+    /* ignore — the return just won't be recognised */
+  }
+  const queryParams: Record<string, string> = {
+    // offline + consent → Google returns a refresh token every time.
+    access_type: 'offline',
+    prompt: 'consent',
+  };
+  if (user.email) queryParams.login_hint = user.email;
   const { error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: `${window.location.origin}/journal`,
+      redirectTo: window.location.origin,
       scopes: DRIVE_FILE_SCOPE,
-      // offline + consent → Google returns a refresh token every time.
-      queryParams: { access_type: 'offline', prompt: 'consent' },
+      queryParams,
     },
   });
   if (error) setState({ busy: null, error: error.message });
+}
+
+function readPending(): Pending | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Pending;
+    if (!p || typeof p.uid !== 'string' || typeof p.at !== 'number') return null;
+    return p;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -156,32 +252,39 @@ export async function startGoogleDocsConnect(): Promise<void> {
  * server (once) and create + fill the doc.
  */
 export function handleAuthSessionForGoogleDocs(session: Session | null): void {
-  let pending = false;
-  try {
-    pending = sessionStorage.getItem(PENDING_KEY) === '1';
-  } catch {
-    /* ignore */
-  }
+  const pending = readPending();
   if (!pending || !session) return;
-  const refreshToken = session.provider_refresh_token;
   try {
     sessionStorage.removeItem(PENDING_KEY);
   } catch {
     /* ignore */
   }
-  if (!refreshToken) {
+  if (Date.now() - pending.at > PENDING_MAX_AGE_MS) return; // abandoned long ago
+
+  setState({ returnTo: pending.returnTo || '/', sheetRequested: true });
+
+  if (session.user.id !== pending.uid) {
     setState({
       busy: null,
-      error: 'Google לא החזיר הרשאת גישה. נסה שוב.',
+      error:
+        'החיבור נעשה עם חשבון Google אחר מזה שמחובר לאפליקציה. התנתק, התחבר עם החשבון הנכון ונסה שוב.',
     });
+    return;
+  }
+  const refreshToken = session.provider_refresh_token;
+  if (!refreshToken) {
+    setState({ busy: null, error: 'החיבור ל-Google לא הושלם. נסה שוב.' });
     return;
   }
   setState({ busy: 'connecting', error: null });
   void call<GdocsStatus>('connect', { refresh_token: refreshToken })
     .then((status) => setState({ status, busy: null }))
-    .catch((err) =>
-      setState({ busy: null, error: String((err as Error).message ?? err) }),
-    );
+    .catch((err) => {
+      setState({ busy: null, error: errMsg(err) });
+      // A status read may have been skipped while connecting — re-read it so
+      // the sheet never sits on a spinner.
+      void refreshGoogleDocsStatus();
+    });
 }
 
 export async function disconnectGoogleDocs(): Promise<void> {
@@ -190,7 +293,7 @@ export async function disconnectGoogleDocs(): Promise<void> {
     const status = await call<GdocsStatus>('disconnect');
     setState({ status, busy: null });
   } catch (err) {
-    setState({ busy: null, error: String((err as Error).message ?? err) });
+    setState({ busy: null, error: errMsg(err) });
   }
 }
 
@@ -211,9 +314,7 @@ export async function syncGoogleDocsNow(manual = false): Promise<void> {
   if (manual) setState({ busy: 'syncing', error: null });
   syncInFlight = call<GdocsStatus>('sync')
     .then((status) => setState({ status, busy: null }))
-    .catch((err) =>
-      setState({ busy: null, error: String((err as Error).message ?? err) }),
-    )
+    .catch((err) => setState({ busy: null, error: manual ? errMsg(err) : state.error }))
     .finally(() => {
       syncInFlight = null;
       if (syncAgain) {
@@ -245,8 +346,7 @@ export function requestGoogleDocsSync(): void {
 }
 
 // Leaving the app with a sync still pending → flush it now (keepalive fetch
-// survives the page being hidden / closed) so the doc never misses the last
-// sentence written.
+// survives the page being hidden) so the doc never misses the last sentence.
 if (typeof window !== 'undefined') {
   const flush = () => {
     if (syncTimer === null) return;

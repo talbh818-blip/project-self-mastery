@@ -80,10 +80,19 @@ export function Journal() {
 
   const gdocs = useGoogleDocs();
 
-  // Back from the "connect Google Docs" OAuth round-trip → show its progress.
+  // Back from the "connect Google Docs" OAuth round-trip → show its outcome.
+  const { sheetRequested, consumeSheetRequest } = gdocs;
   useEffect(() => {
-    if (gdocs.busy === 'connecting') setDocsOpen(true);
-  }, [gdocs.busy]);
+    if (!sheetRequested) return;
+    consumeSheetRequest();
+    setDocsOpen(true);
+  }, [sheetRequested, consumeSheetRequest]);
+
+  // <body> is the page scroller and keeps the previous tab's offset — the
+  // journal always opens at its top (newest entries).
+  useLayoutEffect(() => {
+    pageScroller().scrollTo({ top: 0 });
+  }, []);
 
   useEffect(() => {
     if (!uid) return;

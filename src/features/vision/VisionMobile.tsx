@@ -42,6 +42,7 @@ export function VisionMobile({ ctl }: { ctl: VisionController }) {
     setAnchor,
     goToPeriod: ctlGoToPeriod,
     periodKey,
+    focusDay,
     locked,
     entry,
     loading,
@@ -127,6 +128,7 @@ export function VisionMobile({ ctl }: { ctl: VisionController }) {
   ) : (
     <VisionEditor
       resetKey={`${level}:${periodKey}:${contentVersion}`}
+      focusDay={focusDay}
       scope={level}
       zoomDir={zoomDir}
       initialContent={entry?.content ?? null}
