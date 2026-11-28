@@ -1171,3 +1171,35 @@ html[data-theme="light"] .vision-editor .vision-question {
       scale(0.9);
   }
 }
+
+/* ---------------------------------------------------------------------------
+ * Journal popup editor (JournalReader) — the Vision writing surface inside the
+ * journal: a roomy notebook page and the Vision toolbar centred at the bottom.
+ * --------------------------------------------------------------------------*/
+.journal-write .ProseMirror {
+  min-height: 52vh;
+  font-size: 1.0625rem;
+  line-height: 1.75;
+}
+.journal-toolbar {
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.journal-toolbar svg {
+  width: 1.22rem;
+  height: 1.22rem;
+}
+@media (max-width: 639px) {
+  .journal-write .ProseMirror {
+    min-height: 30vh;
+    font-size: 1.0625rem;
+  }
+  .journal-toolbar {
+    padding-bottom: 0.5rem;
+  }
+  .journal-toolbar > * {
+    width: 100%;
+  }
+}
