@@ -175,6 +175,11 @@ function toItem(row: JournalRow): JournalItem | null {
   };
 }
 
+/** A title that stands on its own (with the year) — for the history log. */
+export function fullTitle(it: Pick<JournalItem, 'scope' | 'title' | 'year'>): string {
+  return it.scope === 'yearly' ? it.title : `${it.title} ${it.year}`;
+}
+
 /** Every `visionImage` storage path in a Tiptap document, in order. */
 export function imagePaths(content: unknown): string[] {
   const out: string[] = [];
