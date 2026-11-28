@@ -1025,7 +1025,27 @@ function HabitRow({
 
   // Habit name + weekly progress on a single line. The metadata (type /
   // difficulty / points / streak) lives inside the drawer.
-  const nameButton = (
+  // Desktop: the target sits on its own small line UNDER the name (17px +
+  // 12px = 29px, about one square tall), so the name gets the whole width.
+  const stackName = cell !== undefined;
+  const nameButton = stackName ? (
+    // Desktop: name on top (full width), the target small underneath.
+    <button
+      type="button"
+      onClick={onShowDetail}
+      className="min-w-0 flex flex-col items-start text-right hover:opacity-80 transition-opacity"
+      aria-label="פרטי הרגל"
+    >
+      <span className="max-w-full text-sm leading-[17px] font-medium text-ink-100 truncate">
+        {habit.name}
+      </span>
+      {periodLabel && (
+        <span className="text-[10.5px] leading-[12px] text-ink-300">
+          {periodLabel}: {periodDone}/{habit.frequency_target}
+        </span>
+      )}
+    </button>
+  ) : (
     <button
       type="button"
       onClick={onShowDetail}
@@ -1376,20 +1396,21 @@ function MonthHabitRow({
           <button
             type="button"
             onClick={onShowDetail}
-            className="min-w-0 flex items-center gap-1.5 text-right hover:opacity-80 transition-opacity"
+            className="min-w-0 flex flex-col items-start text-right hover:opacity-80 transition-opacity"
             aria-label="פרטי הרגל"
           >
-            <span className="text-sm font-medium text-ink-100 truncate min-w-0">
+            {/* Name on top (full width), the month's count small underneath. */}
+            <span className="max-w-full text-sm leading-[17px] font-medium text-ink-100 truncate">
               {habit.name}
             </span>
-            <span className="shrink-0 text-[11px] text-ink-300">
-              · {monthCompletions}/{days.length} ימים
+            <span className="text-[10.5px] leading-[12px] text-ink-300 inline-flex items-center gap-1">
+              {monthCompletions}/{days.length} ימים
+              {currentStreak >= 3 && (
+                <span className="text-amber-400 inline-flex items-center gap-0.5">
+                  · <Emoji emoji="🔥" size={10} /> {currentStreak}
+                </span>
+              )}
             </span>
-            {currentStreak >= 3 && (
-              <span className="shrink-0 text-[11px] text-amber-400 inline-flex items-center gap-0.5">
-                <Emoji emoji="🔥" size={11} /> {currentStreak}
-              </span>
-            )}
           </button>
           <div
             className="grid"
