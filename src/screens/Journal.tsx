@@ -23,7 +23,7 @@
 // ============================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CalendarSearch, Search, X } from 'lucide-react';
+import { CalendarSearch, PenLine, Search, X } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useVisionLayoutPref } from '../features/vision/useVisionLayoutPref';
 import { CompassLoader } from '../components/CompassLoader';
@@ -52,6 +52,8 @@ import { JournalReader } from '../features/journal/JournalReader';
 import { JumpToDateSheet } from '../features/journal/JumpToDateSheet';
 import { DocsGlyph, GoogleDocsSheet } from '../features/journal/GoogleDocsSheet';
 import { JournalFilterMenu, type JournalFilter } from '../features/journal/JournalFilterMenu';
+import { AddWritingSheet } from '../features/journal/AddWritingSheet';
+import type { VisionScope } from '../features/vision/period';
 import { useGoogleDocs } from '../features/journal/gdocs';
 import { visionPreviewText } from '../features/vision/content';
 import { pageScroller } from '../features/journal/pageScroll';
@@ -109,6 +111,9 @@ export function Journal() {
   const [jumpOpen, setJumpOpen] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
   const [readerIndex, setReaderIndex] = useState<number | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  /** After "הוסף כתיבה" saves: open that entry once it's in the list. */
+  const [openAfterLoad, setOpenAfterLoad] = useState<string | null>(null);
 
   const gdocs = useGoogleDocs();
   const columnRef = useRef<HTMLDivElement>(null);
@@ -200,6 +205,27 @@ export function Journal() {
   const years = useMemo(() => groupJournal(items), [items]);
   const indexById = useMemo(() => new Map(items.map((it, i) => [it.id, i])), [items]);
   const openItem = (it: JournalItem) => setReaderIndex(indexById.get(it.id) ?? null);
+
+  // A freshly added entry → reload, show everything, open it in the reader.
+  const onWritingSaved = (scope: VisionScope, periodKey: string) => {
+    setAddOpen(false);
+    setFilter('all');
+    setQuery('');
+    setSearchOpen(false);
+    setOpenAfterLoad(`${scope}:${periodKey}`);
+    if (uid) {
+      fetchJournalRows(uid)
+        .then(setRows)
+        .catch((err) => console.error('[journal] reload failed', err));
+    }
+  };
+  useEffect(() => {
+    if (!openAfterLoad) return;
+    const i = indexById.get(openAfterLoad);
+    if (i === undefined) return;
+    setOpenAfterLoad(null);
+    setReaderIndex(i);
+  }, [openAfterLoad, indexById]);
 
   // "On this day" — entries written within ±3 days of today's date in EARLIER
   // years (daily + weekly), most recent year first.
@@ -338,8 +364,8 @@ export function Journal() {
           </div>
         )}
 
-        {allItems.length > 0 && (
-          <div className="mt-2.5 flex items-center gap-2">
+        <div className="mt-2.5 flex items-center gap-2">
+          {allItems.length > 0 && (
             <JournalFilterMenu
               value={filter}
               counts={counts}
@@ -348,8 +374,16 @@ export function Journal() {
                 pageScroller().scrollTo({ top: 0 });
               }}
             />
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => setAddOpen(true)}
+            className="mr-auto h-11 pl-5 pr-4 rounded-full bg-forest-700 text-on-accent text-[14px] font-semibold flex items-center gap-2 shadow-lg shadow-forest-900/30 hover:bg-forest-600 hover:scale-[1.02] active:scale-100 transition-all"
+          >
+            <PenLine size={18} strokeWidth={2.2} />
+            הוסף כתיבה
+          </button>
+        </div>
       </div>
 
       {/* ── Body ───────────────────────────────────────────────────────── */}
@@ -510,6 +544,15 @@ export function Journal() {
         onClose={() => setJumpOpen(false)}
       />
       <GoogleDocsSheet open={docsOpen} onClose={() => setDocsOpen(false)} />
+      {uid && (
+        <AddWritingSheet
+          open={addOpen}
+          uid={uid}
+          rows={rows}
+          onClose={() => setAddOpen(false)}
+          onSaved={onWritingSaved}
+        />
+      )}
     </div>
   );
 }
