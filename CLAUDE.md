@@ -299,16 +299,20 @@
 - **כותרות חודש דביקות** (חודש + שנה + ספירה) מתחת לסרגל.
 - **Scrubber (`JournalScrubber`) בצד ימין:** ידית שמופיעה בזמן גלילה ונעלמת במנוחה; גרירה → העמוד זז 1:1, תוויות השנים מופיעות לאורך הרייל, ובועה מציגה את החודש ("מרץ 2025"). המיקומים נמדדים מה‑DOM (`[data-journal-month]`).
 - **גלילת העמוד היא על `<body>`** (בגלל `height:100%` + `overflow-x:hidden` הגלובליים) — `window.scrollY` נשאר 0. להשתמש ב‑`pageScroller()`/`onPageScroll()` (`pageScroll.ts`).
-- **קורא (`JournalReader`):** גיליון מלא במובייל / דף ממורכז בדסקטופ, תוכן מעוצב (`VisionReadOnly`), דפדוף חדש↔ישן (חצים, מקלדת ←/→, swipe), ו"ערוך בחזון" — ניווט ל‑`/vision` עם `state.journalOpen = { scope, periodKey }` ש‑`useVisionController` קורא כמצב התחלתי (יומי → נפתח השבוע שלו).
+- **קורא (`JournalReader`):** גיליון מלא במובייל / דף ממורכז בדסקטופ, תוכן מעוצב (`VisionReadOnly`), דפדוף חדש↔ישן (חצים, מקלדת ←/→, swipe), ו"ערוך בחזון" — ניווט ל‑`/vision` עם `state.journalOpen = { scope, periodKey }` ש‑`useVisionController` קורא כמצב התחלתי (חד‑פעמי — ה‑state נמחק מההיסטוריה מיד, כדי שרענון לא יחזור לשם). **יומי** → נפתח השבוע שלו עם **אותו יום** פתוח ב‑`VisionDailyStrip` (`focusDay` → `initialDay`). מפת השנה נפתחת על החודש של התקופה שנפתחה כשהיא לא "עכשיו" (`targetMonth` ב‑`VisionYearMap`).
 - **"קפוץ לתאריך" (`JumpToDateSheet`):** כל שנה כגריד 12 חודשים; חודשים עם רשומות מודגשים + ספירה.
 - **דסקטופ:** `max-w-3xl`, כרטיסים בגריד של 2 עמודות (חזון חודשי ברוחב מלא).
 
 ### גיבוי ל‑Google Docs (שכפול 1:1)
 - המשתמש מחבר את היומן **למסמך Google Docs אחד בדרייב שלו**; המסמך משקף את מסך היומן (אותו מבנה שנה → חודש → רשומה, כולל הדגשות/רשימות/שאלות מנחות). **חד‑כיווני:** עורכים באפליקציה; שינויים במסמך נדרסים בסנכרון הבא (כתוב בראש המסמך).
-- **חיבור (`gdocs.ts`):** OAuth חוזר דרך Supabase עם scope **`drive.file` בלבד** (גישה רק לקבצים שהאפליקציה יצרה) + `access_type=offline, prompt=consent` → `provider_refresh_token` נתפס ב‑`useAuth` (`handleAuthSessionForGoogleDocs`, מוגן בדגל חד‑פעמי) ונשלח לשרת.
+- **חיבור (`gdocs.ts`):** OAuth חוזר דרך Supabase עם scope **`drive.file` בלבד** (גישה רק לקבצים שהאפליקציה יצרה) + `access_type=offline, prompt=consent` + `login_hint` (האימייל של המשתמש, כדי שלא יוחלף חשבון). `provider_refresh_token` נתפס ב‑`useAuth` (`handleAuthSessionForGoogleDocs`) ונשלח לשרת.
+  - **`redirectTo` = ה‑origin בלבד** (אותה כתובת של הלוגין הרגיל — בטוח ב‑allow‑list של Supabase). המסך שממנו התחילו נשמר ב‑sessionStorage (`gdocs:connect-pending` = `{uid, returnTo, at}`, תוקף 15 דק'), ו‑`useGoogleDocsReturn` (ב‑Layout) מחזיר לשם; המסך (יומן/משתמש) פותח את הגיליון דרך `sheetRequested`.
+  - חזר משתמש אחר מזה שהתחיל → **לא מחברים** ומציגים הודעה.
+  - השרת לא מוגדר (env חסר) → `status` מחזיר `available:false` וה‑UI מציג "בקרוב" במקום כפתור חיבור.
 - **שרת (`api/gdocs.ts`, Vercel):** פעולות `status`/`connect`/`sync`/`disconnect`. ה‑sync מרנדר את **כל** היומן ל‑HTML (RTL) ומחליף את תוכן המסמך דרך Drive import (HTML→Doc). מסמך שנמחק/הועבר לאשפה נוצר מחדש. הרשאה שבוטלה בגוגל → הקישור נמחק וה‑UI מציע לחבר מחדש. **פורט של `timeline.ts` נמצא בקובץ — לשמור סנכרון.**
 - **טריגר סנכרון:** כל כתיבה מוצלחת ב‑`vision/mutations.ts` קוראת ל‑`requestGoogleDocsSync()` (debounce 6 שניות; flush ב‑`pagehide`/מעבר לרקע). no-op למשתמשים לא מחוברים.
-- **טבלה:** `google_docs_links` (מיגרציה `0055`) — RLS מופעל **בלי policies** + revoke: ה‑refresh token לעולם לא מגיע לדפדפן; רק ה‑service role ניגש.
+- **טבלה:** `google_docs_links` (מיגרציה `0055`) — RLS מופעל **בלי policies** + revoke: אף לקוח לא יכול לקרוא את ה‑refresh token מה‑DB; רק ה‑service role ניגש. (הטוקן עובר בדפדפן פעם אחת — בחזרה מה‑OAuth, כמו כל provider token של Supabase.)
+- **שגיאות Google** מתורגמות להודעה ברורה (`driveError`): Drive API לא מופעל / חסרה הרשאה / Google לא זמין. כשל ביצירת המסמך הראשון לא מבטל את החיבור — נשמר `last_error` והסנכרון הבא מנסה שוב.
 - **env בשרת:** `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (אותו OAuth client של ספק Google ב‑Supabase). ב‑Google Cloud: להפעיל Drive API ולהוסיף את ה‑scope למסך ההסכמה.
 
 ---

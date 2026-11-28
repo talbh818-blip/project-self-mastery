@@ -264,20 +264,38 @@ export function VisionYearMap({
   // clamps scrollTop to the max, so the final rows — whose row can't reach the
   // top — simply show the last two rows instead. Runs once per mount (after the
   // height cap is in place); a manual scroll afterwards is never yanked back.
+  //
+  // Exception: when the open period is NOT "now" (e.g. the "יומן" → "ערוך בחזון"
+  // deep-link opened a week in a past year), position on THAT period's month
+  // instead, so the map shows where you are.
   const didInitialScrollRef = useRef(false);
   const curYear = today.getFullYear();
   const curMonth = today.getMonth();
+  const selectedIsNow =
+    (selectedLevel === 'weekly' && selectedKey === getWeekKey(today)) ||
+    (selectedLevel === 'monthly' && selectedKey === getPeriodKey('monthly', today));
+  const selectedMonthInYear = (() => {
+    if (selectedLevel === 'yearly') return null;
+    const m = /^(\d{4})-(\d{2})/.exec(selectedKey);
+    return m && Number(m[1]) === year ? Number(m[2]) - 1 : null;
+  })();
+  const targetMonth =
+    !selectedIsNow && selectedMonthInYear !== null
+      ? selectedMonthInYear
+      : year === curYear
+        ? curMonth
+        : null;
   useLayoutEffect(() => {
     if (!scrollable || fillHeight || recentMonths) return;
     if (didInitialScrollRef.current) return;
     if (loading || maxH == null) return;
-    if (year !== curYear) return; // only the current year auto-positions
+    if (targetMonth === null) return; // nothing to position on
     const scroller = scrollerRef.current;
     const grid = gridRef.current;
     if (!scroller || !grid) return;
-    // First card of the current month's row: index rounded down to the row
+    // First card of the target month's row: index rounded down to the row
     // start (columns per row — 3 on mobile, 2 on desktop).
-    const rowStartIndex = Math.floor(curMonth / columns) * columns;
+    const rowStartIndex = Math.floor(targetMonth / columns) * columns;
     const target = grid.children[rowStartIndex] as HTMLElement | undefined;
     if (!target) return;
     // Pin the current month's row to the top. The browser clamps scrollTop, so
@@ -291,9 +309,7 @@ export function VisionYearMap({
     recentMonths,
     loading,
     maxH,
-    year,
-    curYear,
-    curMonth,
+    targetMonth,
     columns,
   ]);
 

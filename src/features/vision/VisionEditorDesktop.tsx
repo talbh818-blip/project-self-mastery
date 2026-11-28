@@ -46,6 +46,9 @@ type Props = {
   icon: string | null;
   onIconClick: () => void;
   onChange: (json: unknown) => void;
+  /** Daily entry (YYYY-MM-DD) to open in the week's daily strip — set when the
+   *  "יומן" reader deep-links to a day. */
+  focusDay?: string | null;
 };
 
 export function VisionEditorDesktop({
@@ -63,6 +66,7 @@ export function VisionEditorDesktop({
   icon,
   onIconClick,
   onChange,
+  focusDay = null,
 }: Props) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
@@ -205,6 +209,7 @@ export function VisionEditorDesktop({
           <VisionDailyStrip
             userId={userId}
             weekKey={periodKey}
+            initialDay={focusDay}
             onDailyRegister={setDailyTarget}
             onDailyFocus={handleDailyFocus}
           />

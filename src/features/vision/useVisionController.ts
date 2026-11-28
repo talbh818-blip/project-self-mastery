@@ -14,7 +14,7 @@
 // feed) on top of these — that's where the two surfaces differ.
 // ============================================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useVisionEntry } from './useVisionEntry';
 import { fetchVisionRowMeta } from './queries';
@@ -75,8 +75,9 @@ export function useVisionController() {
   // loads land on the CURRENT WEEK — the most actionable horizon — unless the
   // "יומן" reader sent us to a specific entry ("ערוך בחזון"), passed as router
   // state { journalOpen: { scope, periodKey } }. A daily entry opens its week
-  // (the daily journaling lives under the weekly vision).
+  // (the daily journaling lives under the weekly vision) with THAT day focused.
   const location = useLocation();
+  const navigate = useNavigate();
   const [initial] = useState(() => {
     const req = (location.state as {
       journalOpen?: { scope?: VisionScope; periodKey?: string };
@@ -85,14 +86,26 @@ export function useVisionController() {
     try {
       const at = parsePeriodStart(req.scope, req.periodKey);
       if (Number.isNaN(at.getTime())) return null;
-      const lvl: VisionScope = req.scope === 'daily' ? 'weekly' : req.scope;
-      return { level: lvl, anchor: at };
+      const daily = req.scope === 'daily';
+      const lvl: VisionScope = daily ? 'weekly' : req.scope;
+      return { level: lvl, anchor: at, focusDay: daily ? req.periodKey : null };
     } catch {
       return null;
     }
   });
   const [level, setLevel] = useState<VisionScope>(initial?.level ?? 'weekly');
   const [anchor, setAnchor] = useState<Date>(initial?.anchor ?? today);
+  /** The daily entry to open inside its week's strip (journal deep-link). */
+  const focusDay = initial?.focusDay ?? null;
+
+  // The deep-link is one-shot: drop it from the history entry so a reload or a
+  // later back-navigation to /vision lands on "now" again, not on this entry.
+  useEffect(() => {
+    if (location.state && (location.state as { journalOpen?: unknown }).journalOpen) {
+      navigate(location.pathname, { replace: true, state: null });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const periodKey = getPeriodKey(level, anchor);
   const locked = isFuturePeriod(level, periodKey);
@@ -225,6 +238,7 @@ export function useVisionController() {
     anchor,
     setAnchor,
     goToPeriod,
+    focusDay,
     periodKey,
     locked,
     yearKey,

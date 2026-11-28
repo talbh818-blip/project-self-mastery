@@ -53,6 +53,13 @@ export function User() {
   const [installOpen, setInstallOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
+  // Back from the "connect Google Docs" OAuth round-trip → show its outcome.
+  const { sheetRequested, consumeSheetRequest } = useGoogleDocs();
+  useEffect(() => {
+    if (!sheetRequested) return;
+    consumeSheetRequest();
+    setDocsOpen(true);
+  }, [sheetRequested, consumeSheetRequest]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { canInstall, installed, isIOS, promptInstall } = useInstallPrompt();
 
@@ -283,10 +290,14 @@ function SettingsGroup({ onOpenDocs }: { onOpenDocs: () => void }) {
 
   const docsConnected = gdocs.status?.connected === true;
   const docsSubtitle = docsConnected
-    ? gdocs.status?.lastSyncedAt
-      ? `מגובה · עודכן ${relativeTime(gdocs.status.lastSyncedAt)}`
-      : 'מחובר'
-    : 'עותק חי של כל היומן במסמך בדרייב שלך';
+    ? gdocs.status?.lastError
+      ? gdocs.status.lastError
+      : gdocs.status?.lastSyncedAt
+        ? `מגובה · עודכן ${relativeTime(gdocs.status.lastSyncedAt)}`
+        : 'מחובר'
+    : gdocs.status?.available === false
+      ? 'בקרוב'
+      : 'עותק חי של כל היומן במסמך בדרייב שלך';
 
   return (
     <div className="bg-surface-card rounded-2xl overflow-hidden">
