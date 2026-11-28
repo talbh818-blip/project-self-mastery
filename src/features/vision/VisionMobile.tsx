@@ -71,7 +71,8 @@ export function VisionMobile({ ctl }: { ctl: VisionController }) {
   const [feedQuery, setFeedQuery] = useState('');
   // The year the MAP shows — decoupled from `anchor` so stepping years in the
   // map doesn't move the vision currently open in the editor below it.
-  const [mapYear, setMapYear] = useState(() => today.getFullYear());
+  // Start the map on the open period's year (a "יומן" deep-link can land in the past).
+  const [mapYear, setMapYear] = useState(() => anchor.getFullYear());
 
   // Single toggle: the free-scroll feed on/off. Turning it OFF returns to the
   // yearly map, re-centred on the open vision's year.

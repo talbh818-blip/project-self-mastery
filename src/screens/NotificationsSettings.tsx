@@ -1,11 +1,11 @@
 // ============================================================================
-// NotificationsSettings — the "התראות" feature screen (route /features/
-// notifications). A free-form list of reminders: add / edit / delete, each
+// NotificationsSettings — the "התראות" feature screen (route /user/
+// notifications), reached from a row on the "משתמש" screen. A free-form list of reminders: add / edit / delete, each
 // with its own days, times and message phrasings, optionally linked to a habit.
 //
 // It's a real ROUTE (not local view state) on purpose: granting the OS
 // permission can make the service worker take control and reload the page —
-// a URL-addressable screen lands the user right back here instead of the hub.
+// a URL-addressable screen lands the user right back here.
 // ============================================================================
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -136,7 +136,7 @@ export function NotificationsSettings() {
       <header className="mb-4 flex items-center gap-2">
         <button
           type="button"
-          onClick={() => navigate('/features')}
+          onClick={() => navigate('/user')}
           className="p-1 -mr-1 text-ink-300 hover:text-ink-100"
           aria-label="חזרה"
         >

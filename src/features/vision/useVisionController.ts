@@ -14,6 +14,7 @@
 // feed) on top of these — that's where the two surfaces differ.
 // ============================================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useVisionEntry } from './useVisionEntry';
 import { fetchVisionRowMeta } from './queries';
@@ -71,9 +72,27 @@ export function useVisionController() {
   const userId = user?.id ?? null;
 
   // Single position in the pyramid: a zoom level + an anchor date. Fresh
-  // loads land on the CURRENT WEEK — the most actionable horizon.
-  const [level, setLevel] = useState<VisionScope>('weekly');
-  const [anchor, setAnchor] = useState<Date>(today);
+  // loads land on the CURRENT WEEK — the most actionable horizon — unless the
+  // "יומן" reader sent us to a specific entry ("ערוך בחזון"), passed as router
+  // state { journalOpen: { scope, periodKey } }. A daily entry opens its week
+  // (the daily journaling lives under the weekly vision).
+  const location = useLocation();
+  const [initial] = useState(() => {
+    const req = (location.state as {
+      journalOpen?: { scope?: VisionScope; periodKey?: string };
+    } | null)?.journalOpen;
+    if (!req?.scope || !req.periodKey) return null;
+    try {
+      const at = parsePeriodStart(req.scope, req.periodKey);
+      if (Number.isNaN(at.getTime())) return null;
+      const lvl: VisionScope = req.scope === 'daily' ? 'weekly' : req.scope;
+      return { level: lvl, anchor: at };
+    } catch {
+      return null;
+    }
+  });
+  const [level, setLevel] = useState<VisionScope>(initial?.level ?? 'weekly');
+  const [anchor, setAnchor] = useState<Date>(initial?.anchor ?? today);
 
   const periodKey = getPeriodKey(level, anchor);
   const locked = isFuturePeriod(level, periodKey);

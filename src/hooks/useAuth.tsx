@@ -4,6 +4,11 @@ import { supabase } from '../lib/supabase';
 import { clearHabitCache } from '../features/habits/useHabitData';
 import { clearCatalogCache } from '../features/habits/useCatalog';
 import { clearRemindersCache } from '../features/notifications/reminders';
+import { clearJournalCache } from '../features/journal/queries';
+import {
+  handleAuthSessionForGoogleDocs,
+  resetGoogleDocsState,
+} from '../features/journal/gdocs';
 
 type AuthContextValue = {
   session: Session | null;
@@ -21,10 +26,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
+      // Returning from the "connect Google Docs" OAuth round-trip? Hand the
+      // provider refresh token to the server (guarded by a one-shot flag).
+      handleAuthSessionForGoogleDocs(data.session);
       setSession(data.session);
       setLoading(false);
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      handleAuthSessionForGoogleDocs(newSession);
       // Supabase fires this on every tab focus (TOKEN_REFRESHED / SIGNED_IN)
       // with a BRAND-NEW session object. Blindly storing it churns the `user`
       // object identity, which re-runs every effect keyed on `user` — that's
@@ -51,6 +60,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearHabitCache();
     clearCatalogCache();
     clearRemindersCache();
+    clearJournalCache();
+    resetGoogleDocsState();
     await supabase.auth.signOut();
   };
 

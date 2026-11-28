@@ -102,7 +102,8 @@ export function VisionDesktop({ ctl }: { ctl: VisionController }) {
   const [feedActive, setFeedActive] = useState(false);
   const view: VisionView = feedActive ? 'feed' : 'yearly';
   const [feedQuery, setFeedQuery] = useState('');
-  const [mapYear, setMapYear] = useState(() => today.getFullYear());
+  // Start the map on the open period's year (a "יומן" deep-link can land in the past).
+  const [mapYear, setMapYear] = useState(() => anchor.getFullYear());
   // Whether the navigator body (the year map) is expanded.
   const [navOpen, setNavOpen] = useState(true);
   // The read-only "look back" panel on the LEFT, with a smooth slide in/out.
