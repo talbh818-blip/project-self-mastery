@@ -23,7 +23,7 @@
 // ============================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CalendarSearch, PenLine, Search, X } from 'lucide-react';
+import { CalendarSearch, History, PenLine, Search, X } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useVisionLayoutPref } from '../features/vision/useVisionLayoutPref';
 import { CompassLoader } from '../components/CompassLoader';
@@ -36,6 +36,7 @@ import {
   type DeletedEntry,
 } from '../features/journal/queries';
 import {
+  fullTitle,
   groupJournal,
   HEB_MONTHS,
   monthAnchorId,
@@ -56,6 +57,7 @@ import { JumpToDateSheet } from '../features/journal/JumpToDateSheet';
 import { DocsGlyph, GoogleDocsSheet } from '../features/journal/GoogleDocsSheet';
 import { JournalFilterMenu, type JournalFilter } from '../features/journal/JournalFilterMenu';
 import { AddWritingSheet } from '../features/journal/AddWritingSheet';
+import { HistorySheet } from '../features/journal/HistorySheet';
 import type { VisionScope } from '../features/vision/period';
 import { useGoogleDocs } from '../features/journal/gdocs';
 import { visionPreviewText } from '../features/vision/content';
@@ -115,6 +117,7 @@ export function Journal() {
   const [docsOpen, setDocsOpen] = useState(false);
   const [readerIndex, setReaderIndex] = useState<number | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   /** After "הוסף כתיבה" saves: open that entry once it's in the list. */
   const [openAfterLoad, setOpenAfterLoad] = useState<string | null>(null);
 
@@ -168,7 +171,7 @@ export function Journal() {
           ),
         );
       flip(next);
-      setJournalFavorite(uid, it.scope, it.periodKey, next).catch((err) => {
+      setJournalFavorite(uid, it.scope, it.periodKey, next, fullTitle(it)).catch((err) => {
         console.error('[journal] favourite failed', err);
         flip(!next);
       });
@@ -177,9 +180,10 @@ export function Journal() {
   );
 
   // ── Delete (with a few seconds of "בטל") ────────────────────────────────
-  const [toast, setToast] = useState<{ text: string; undo?: DeletedEntry } | null>(null);
+  type Undo = { row: DeletedEntry; activityId: string; title: string };
+  const [toast, setToast] = useState<{ text: string; undo?: Undo } | null>(null);
   const toastTimer = useRef<number | null>(null);
-  const showToast = (t: { text: string; undo?: DeletedEntry }) => {
+  const showToast = (t: { text: string; undo?: Undo }) => {
     setToast(t);
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), t.undo ? 8000 : 3500);
@@ -196,8 +200,14 @@ export function Journal() {
     setReaderIndex(null);
     const before = rows;
     setRows((rs) => rs.filter((r) => !(r.scope === it.scope && r.period_key === it.periodKey)));
-    deleteJournalEntry(uid, it.scope, it.periodKey)
-      .then((full) => showToast({ text: 'הרשומה נמחקה', undo: full ?? undefined }))
+    const title = fullTitle(it);
+    deleteJournalEntry(uid, it.scope, it.periodKey, title)
+      .then((res) =>
+        showToast({
+          text: 'הרשומה נמחקה — אפשר לשחזר גם מ״היסטוריה״',
+          undo: res ? { ...res, title } : undefined,
+        }),
+      )
       .catch((err) => {
         console.error('[journal] delete failed', err);
         setRows(before);
@@ -205,15 +215,15 @@ export function Journal() {
       });
   };
 
-  const undoDelete = (row: DeletedEntry) => {
+  const reloadRows = () =>
+    uid ? fetchJournalRows(uid).then(setRows) : Promise.resolve();
+
+  const undoDelete = (u: Undo) => {
     if (!uid) return;
     setToast(null);
-    restoreJournalEntry(uid, row)
-      .then(() => fetchJournalRows(uid))
-      .then((r) => {
-        setRows(r);
-        showToast({ text: 'הרשומה שוחזרה' });
-      })
+    restoreJournalEntry(uid, u.row, u.title, u.activityId)
+      .then(() => reloadRows())
+      .then(() => showToast({ text: 'הרשומה שוחזרה' }))
       .catch((err) => {
         console.error('[journal] undo failed', err);
         showToast({ text: 'השחזור נכשל' });
@@ -373,6 +383,9 @@ export function Journal() {
           </IconBtn>
           <IconBtn label="קפוץ לתאריך" onClick={() => setJumpOpen(true)} disabled={allItems.length === 0}>
             <CalendarSearch size={19} />
+          </IconBtn>
+          <IconBtn label="היסטוריה" onClick={() => setHistoryOpen(true)}>
+            <History size={19} />
           </IconBtn>
           <button
             type="button"
@@ -593,7 +606,7 @@ export function Journal() {
           {toast.undo ? (
             <button
               type="button"
-              onClick={() => undoDelete(toast.undo as DeletedEntry)}
+              onClick={() => undoDelete(toast.undo as Undo)}
               className="h-9 px-4 rounded-full text-[14px] font-bold underline underline-offset-4 hover:bg-black/10 transition-colors"
             >
               בטל
@@ -611,6 +624,29 @@ export function Journal() {
         onClose={() => setJumpOpen(false)}
       />
       <GoogleDocsSheet open={docsOpen} onClose={() => setDocsOpen(false)} />
+      {uid && (
+        <HistorySheet
+          open={historyOpen}
+          uid={uid}
+          onClose={() => setHistoryOpen(false)}
+          onRestored={(outcome) => {
+            void reloadRows();
+            showToast({
+              text:
+                outcome === 'merged'
+                  ? 'שוחזר — נוסף לסוף הכתיבה שכבר יש באותו תאריך'
+                  : 'הרשומה שוחזרה',
+            });
+          }}
+          onOpenEntry={(scope, periodKey) => {
+            setHistoryOpen(false);
+            setFilter('all');
+            setQuery('');
+            setSearchOpen(false);
+            setOpenAfterLoad(`${scope}:${periodKey}`);
+          }}
+        />
+      )}
       {uid && (
         <AddWritingSheet
           open={addOpen}
