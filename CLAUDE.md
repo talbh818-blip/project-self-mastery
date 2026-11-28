@@ -125,6 +125,7 @@
 ### משימות הגדרה פתוחות (לעדכן כשנסגרות)
 - [x] להריץ ב‑Supabase את `0055_google_docs_links.sql` (28.11.2026).
 - [x] להריץ ב‑Supabase את `0056_google_docs_links_grants.sql` (28.11.2026).
+- [x] להריץ ב‑Supabase את `0057_vision_entries_service_role_select.sql` (28.11.2026) — בלי זה הסנכרון הראשון נכשל ("יצירת המסמך נכשלה").
 - [x] Google Cloud: Drive API מופעל, scope `drive.file` במסך ההסכמה, קישורי בית/פרטיות/תנאים במיתוג, האפליקציה ב‑Production (28.11.2026).
 - [x] Vercel: `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` (Production) + Redeploy (28.11.2026).
 - [ ] **נדחה (החלטת בעל האפליקציה, 28.11.2026 — כרגע רק "מסמך חדש"):** מפתח API מוגבל ל‑Picker (Picker API + `https://project-self-mastery.vercel.app/*`) ב‑Google Cloud, ו‑`VITE_GOOGLE_PICKER_API_KEY` ב‑Vercel + Redeploy. Google Picker API כבר מופעל. בלי המפתח הכפתור "בחר מסמך קיים" מוסתר.
@@ -339,7 +340,7 @@
 - **Google Picker (`picker.ts`):** טוען `apis.google.com/js/api.js`, מציג רק Google Docs, `setAppId` = מספר הפרויקט ב‑Google Cloud (`750870513917`) — זה מה שנותן גישה (drive.file) לקובץ שנבחר. צריך **`VITE_GOOGLE_PICKER_API_KEY`** (מפתח API לדפדפן, מוגבל ל‑Picker API ולכתובת האתר) + **Google Picker API מופעל**. בלי המפתח — הכפתור "בחר מסמך קיים" פשוט מוסתר.
 - **שרת (`api/gdocs.ts`, Vercel):** פעולות `status`/`connect`/`sync`/`disconnect`. `connect` עם `doc_id` בודק שהמסמך קיים, לא באשפה, ובאמת Google Doc. ה‑sync מרנדר את **כל** היומן ל‑HTML (RTL) ומחליף את תוכן המסמך דרך Drive import (HTML→Doc), ושומר גם את שם המסמך (`doc_name`). מסמך שנמחק/הועבר לאשפה נוצר מחדש. הרשאה שבוטלה בגוגל → הקישור נמחק וה‑UI מציע לחבר מחדש. **פורט של `timeline.ts` נמצא בקובץ — לשמור סנכרון.**
 - **טריגר סנכרון:** כל כתיבה מוצלחת ב‑`vision/mutations.ts` קוראת ל‑`requestGoogleDocsSync()` (debounce 6 שניות; flush ב‑`pagehide`/מעבר לרקע). no-op למשתמשים לא מחוברים.
-- **טבלה:** `google_docs_links` (מיגרציות `0055` + `0056`) — RLS מופעל **בלי policies** + revoke מ‑anon/authenticated: אף לקוח לא יכול לקרוא את ה‑refresh token מה‑DB; רק ה‑service role ניגש. **`0056` נותנת ל‑service_role הרשאות במפורש** — בפרויקט הזה טבלה חדשה לא מקבלת אותן אוטומטית (בלי זה: שגיאה 42501 והאפליקציה הציגה "בקרוב"). **כל טבלה חדשה שהשרת צריך — להוסיף `grant ... to service_role`.**
+- **טבלה:** `google_docs_links` (מיגרציות `0055` + `0056`) — RLS מופעל **בלי policies** + revoke מ‑anon/authenticated: אף לקוח לא יכול לקרוא את ה‑refresh token מה‑DB; רק ה‑service role ניגש. **`0056` נותנת ל‑service_role הרשאות במפורש** — בפרויקט הזה טבלה חדשה לא מקבלת אותן אוטומטית (בלי זה: שגיאה 42501 והאפליקציה הציגה "בקרוב"). **כל טבלה שהשרת צריך — לוודא/להוסיף `grant ... to service_role`** (גם טבלאות ישנות: ל‑`vision_entries` חסר SELECT עד מיגרציה `0057`; עוד הרבה טבלאות בלי הרשאות service_role — זה בסדר כל עוד השרת לא נוגע בהן).
 - **שגיאות Google** מתורגמות להודעה ברורה (`driveError`): Drive API לא מופעל / חסרה הרשאה / Google לא זמין. כשל ביצירת המסמך הראשון לא מבטל את החיבור — נשמר `last_error` והסנכרון הבא מנסה שוב.
 - **env בשרת:** `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (אותו OAuth client של ספק Google ב‑Supabase; ל‑client יש 2 סודות פעילים — אחד של Supabase ואחד של Vercel). **env בדפדפן:** `VITE_GOOGLE_PICKER_API_KEY`. ב‑Google Cloud: Drive API + Picker API מופעלים, scope `drive.file` במסך ההסכמה, האפליקציה ב‑Production.
 
