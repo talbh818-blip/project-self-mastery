@@ -23,7 +23,7 @@
 // ============================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CalendarSearch, History, PenLine, Redo2, Search, Undo2, X } from 'lucide-react';
+import { CalendarSearch, History, Plus, Redo2, Search, Undo2, X } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useVisionLayoutPref } from '../features/vision/useVisionLayoutPref';
 import { CompassLoader } from '../components/CompassLoader';
@@ -514,9 +514,11 @@ export function Journal() {
           <button
             type="button"
             onClick={() => setAddOpen(true)}
-            className="mr-auto h-11 pl-5 pr-4 rounded-full bg-forest-700 text-on-accent text-[15px] font-semibold flex items-center gap-2 shadow-lg shadow-forest-900/30 hover:bg-forest-600 hover:scale-[1.02] active:scale-100 transition-all"
+            className="group mr-auto h-11 pl-5 pr-2 rounded-full bg-forest-700 text-on-accent text-[15px] font-semibold flex items-center gap-2.5 shadow-lg shadow-forest-900/30 hover:bg-forest-600 hover:scale-[1.02] active:scale-100 transition-all"
           >
-            <PenLine size={18} strokeWidth={2.2} />
+            <span className="w-7 h-7 rounded-full bg-on-accent/15 flex items-center justify-center transition-transform duration-300 group-hover:rotate-90">
+              <Plus size={17} strokeWidth={2.6} />
+            </span>
             הוסף כתיבה
           </button>
         </div>
@@ -652,7 +654,12 @@ export function Journal() {
         items={items}
         index={readerIndex}
         onIndex={setReaderIndex}
-        onClose={() => setReaderIndex(null)}
+        onClose={() => {
+          setReaderIndex(null);
+          // The popup edits in place; its last save flushes as it closes —
+          // refresh the cards once that's had a moment to land.
+          window.setTimeout(() => void reloadRows().catch(() => {}), 1200);
+        }}
         onToggleFavorite={toggleFavorite}
         onDelete={deleteItem}
       />
