@@ -42,6 +42,7 @@ import { KIND_META } from './JournalCard';
 import { HighlightTextarea, type HighlightTextareaHandle, type TextMark } from './HighlightTextarea';
 import { useDictation } from './dictation';
 import { checkSentences, smartCheckAvailable } from './sentenceCheck';
+import { logActivitySoft } from './activity';
 
 const KINDS: VisionScope[] = ['daily', 'weekly', 'monthly', 'yearly'];
 
@@ -316,6 +317,7 @@ export function AddWritingSheet({
         content: prev?.content?.length ? [...prev.content, { type: 'paragraph' }, ...blocks] : blocks,
       };
       await upsertVisionEntry(uid, scope, periodKey, content);
+      logActivitySoft({ action: 'added', scope, periodKey, title: periodLabel(scope, periodKey) });
       try {
         localStorage.removeItem(draftKey(uid));
       } catch {
