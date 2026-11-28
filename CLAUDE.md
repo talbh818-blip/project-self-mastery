@@ -127,7 +127,7 @@
 - [x] להריץ ב‑Supabase את `0056_google_docs_links_grants.sql` (28.11.2026).
 - [x] Google Cloud: Drive API מופעל, scope `drive.file` במסך ההסכמה, קישורי בית/פרטיות/תנאים במיתוג, האפליקציה ב‑Production (28.11.2026).
 - [x] Vercel: `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` (Production) + Redeploy (28.11.2026).
-- [ ] Google Cloud: להפעיל **Google Picker API** + ליצור מפתח API מוגבל (Picker API + `https://project-self-mastery.vercel.app/*`); Vercel: `VITE_GOOGLE_PICKER_API_KEY` + Redeploy.
+- [ ] **נדחה (החלטת בעל האפליקציה, 28.11.2026 — כרגע רק "מסמך חדש"):** מפתח API מוגבל ל‑Picker (Picker API + `https://project-self-mastery.vercel.app/*`) ב‑Google Cloud, ו‑`VITE_GOOGLE_PICKER_API_KEY` ב‑Vercel + Redeploy. Google Picker API כבר מופעל. בלי המפתח הכפתור "בחר מסמך קיים" מוסתר.
 - [ ] בדיקה אמיתית של חיבור הגיבוי מקצה לקצה (מסמך חדש + מסמך קיים, עדכון אחרי שמירה).
 - [ ] קטן: דפי `/privacy` ו‑`/terms` נגישים רק אחרי התחברות — גוגל מעדיפה שיהיו פומביים.
 
