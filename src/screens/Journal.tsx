@@ -514,12 +514,15 @@ export function Journal() {
           <button
             type="button"
             onClick={() => setAddOpen(true)}
-            className="group mr-auto h-11 pl-5 pr-2 rounded-full bg-forest-700 text-on-accent text-[15px] font-semibold flex items-center gap-2.5 shadow-lg shadow-forest-900/30 hover:bg-forest-600 hover:scale-[1.02] active:scale-100 transition-all"
+            aria-label="כתיבה חדשה"
+            className="group mr-auto h-11 pr-4 pl-5 rounded-2xl bg-forest-700 text-on-accent text-[16px] font-bold tracking-tight flex items-center gap-1.5 shadow-md shadow-forest-900/25 ring-1 ring-inset ring-white/10 hover:bg-forest-600 hover:shadow-lg hover:-translate-y-px active:translate-y-0 transition-all"
           >
-            <span className="w-7 h-7 rounded-full bg-on-accent/15 flex items-center justify-center transition-transform duration-300 group-hover:rotate-90">
-              <Plus size={17} strokeWidth={2.6} />
-            </span>
-            הוסף כתיבה
+            <Plus
+              size={20}
+              strokeWidth={2.8}
+              className="transition-transform duration-300 group-hover:rotate-90"
+            />
+            כתיבה
           </button>
         </div>
       </div>

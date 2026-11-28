@@ -1,36 +1,40 @@
 // ============================================================================
-// AddWritingSheet — "הוסף כתיבה": bring writing from ANY date into the journal
+// AddWritingSheet — "+ כתיבה": bring writing from ANY date into the journal
 // (the goal: move every old notebook in, comfortably, mostly by voice).
 // ----------------------------------------------------------------------------
-//   • Top, centred and small (owner's call, 28.11.2026): ONE plain date box —
-//     just type the digits, the slashes appear by themselves ("28/11/2020";
-//     `maskDate`), and beside it a
-//     dropdown for the kind — יומי · journaling (default) / חזון שבועי /
-//     חודשי / שנתי. One small line under them shows the date it understood
-//     and the period it will be filed under ("שבוע 22–28 בנובמבר 2020").
-//   • Text: type, or press the mic and read the notebook aloud (Hebrew, live).
-//     Spoken "נקודה" / "פסקה חדשה" become punctuation / breaks.
-//   • Live check: every dictated sentence is checked (Claude, via
-//     api/check-text); a sentence that looks mis-heard turns RED inside the
-//     text, with the reason and a suggested fix, so it's fixed on the spot.
-//     Words the recognizer itself wasn't sure about turn amber. Fix by typing,
-//     "החלף בהצעה", re-reading it, or "זה בסדר".
-//   • Photos: attach pages / pictures (stored like vision images).
-//   • A draft is saved continuously on this device — closing loses nothing.
-//   • Writing on a date that already has an entry is ADDED at its end.
+// Same look as the entry popup (JournalReader) — owner's call, 28.11.2026:
+//   • A popup over the blurred journal. TOP CENTRE: one plain date box
+//     (digits only, the slashes appear by themselves — `maskDate`) and the
+//     kind beside it (יומי · journaling by default); a small line under them
+//     says the date it understood and the period it'll be filed under.
+//     Left: ⭐ (save it as a favourite), 🗑 (throw the draft away — asks),
+//     ✕ (close; the draft stays). Right: draft / saved status.
+//   • MIDDLE: the same Tiptap editor as Vision (bold, lists, highlight,
+//     photos…), so it's written exactly like a vision.
+//   • BOTTOM: "הקרא בקול" + "שמור והבא" (the main flow: saves, keeps the
+//     window open for the next notebook entry with the date selected) /
+//     "שמור וסגור", and under them the full Vision toolbar. On a phone the
+//     whole thing sits above the keyboard.
+//   • Read-aloud (Hebrew, live) types at the caret; spoken "נקודה" /
+//     "פסקה חדשה" become punctuation / new paragraphs. Sentences the
+//     recognizer wasn't sure about (or the optional smart check flags) are
+//     listed under "כדאי לבדוק" — tap to jump to them in the text.
+//   • A draft (date, kind, ⭐, text) is kept on this device all the time.
+//   • Writing on a period that already has an entry is ADDED at its end.
 // ============================================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Editor } from '@tiptap/react';
+import { EditorContent } from '@tiptap/react';
 import {
-  Camera,
   Check,
   CheckCheck,
   ChevronDown,
   ChevronLeft,
   Loader2,
   Mic,
-  MicOff,
-  ScanSearch,
-  Sparkles,
+  Square,
+  Star,
+  Trash2,
   TriangleAlert,
   Wand2,
   X,
@@ -39,44 +43,35 @@ import type { VisionScope } from '../vision/period';
 import { getPeriodKey } from '../vision/period';
 import { isVisionContentEmpty } from '../vision/content';
 import { upsertVisionEntry } from '../vision/mutations';
-import { uploadVisionImage } from '../vision/storage';
-import { VisionImageStatic } from '../vision/VisionImageStatic';
+import { VisionToolbar } from '../vision/VisionToolbar';
+import { useVisionTiptapEditor } from '../vision/useVisionTiptapEditor';
+import { useKeyboardTracking } from '../vision/useKeyboardTracking';
 import { dayTitle, HEB_MONTHS, imagePaths, weekTitle, type JournalRow } from './timeline';
 import { KIND_META } from './JournalCard';
-import { HighlightTextarea, type HighlightTextareaHandle, type TextMark } from './HighlightTextarea';
 import { useDictation } from './dictation';
 import { checkSentences, smartCheckAvailable } from './sentenceCheck';
 import { logActivitySoft } from './activity';
+import { setJournalFavorite } from './queries';
 
 const KINDS: VisionScope[] = ['daily', 'weekly', 'monthly', 'yearly'];
-
-type Img = { path: string; width: number; height: number };
-type Draft = {
-  dateText: string;
-  /** A short-lived version kept the date in three fields. */
-  day?: string;
-  month?: string;
-  year?: string;
-  scope: VisionScope;
-  text: string;
-  images: Img[];
+const SHORT_KIND: Record<VisionScope, string> = {
+  daily: 'יומי',
+  weekly: 'שבועי',
+  monthly: 'חודשי',
+  yearly: 'שנתי',
 };
 
 /** What a save changed — so "אחורה" in the journal can take it back. */
 export type WritingChange = { title: string; before: unknown | null; after: unknown };
+
+type Draft = { dateText: string; scope: VisionScope; favorite: boolean; content: unknown };
 type Tone = 'pending' | 'ok' | 'unsure' | 'flag';
-type Sentence = {
-  id: string;
-  text: string;
-  tone: Tone;
-  reason: string;
-  suggestion: string;
-  dismissed: boolean;
-};
+type Sentence = { id: string; text: string; tone: Tone; reason: string; suggestion: string; dismissed: boolean };
 
-const draftKey = (uid: string) => `journal-add-draft:v1:${uid}`;
+const draftKey = (uid: string) => `journal-add-draft:v2:${uid}`;
+const oldDraftKey = (uid: string) => `journal-add-draft:v1:${uid}`;
 
-// ─── Date parsing ──────────────────────────────────────────────────────────
+// ─── Date ──────────────────────────────────────────────────────────────────
 
 /** "28 11 2020" / "28.11.20" / "28/11" / "2020-11-28" / "היום" / "אתמול". */
 export function parseDateInput(input: string, today = new Date()): Date | null {
@@ -138,23 +133,66 @@ function periodLabel(scope: VisionScope, key: string): string {
   return scope === 'weekly' ? `${weekTitle(key)} ${y}` : `${dayTitle(key)} ${y}`;
 }
 
-// ─── Text ↔ document ───────────────────────────────────────────────────────
+// ─── Content helpers ───────────────────────────────────────────────────────
 
+const hasWriting = (doc: unknown) => !isVisionContentEmpty(doc) || imagePaths(doc).length > 0;
+
+/** Plain text → paragraphs (only for a draft from the old text-box version). */
 function textToBlocks(text: string): unknown[] {
-  const lines = text.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '').split('\n');
-  return lines.map((line) =>
-    line.trim()
-      ? { type: 'paragraph', content: [{ type: 'text', text: line }] }
-      : { type: 'paragraph' },
-  );
+  return text
+    .replace(/\r/g, '')
+    .replace(/\s+$/, '')
+    .split('\n')
+    .map((line) =>
+      line.trim() ? { type: 'paragraph', content: [{ type: 'text', text: line }] } : { type: 'paragraph' },
+    );
 }
 
-/** Split typed / pasted text into sentences worth checking. */
-function splitSentences(text: string): string[] {
-  return text
-    .split(/(?<=[.!?])\s+|\n+/)
-    .map((s) => s.trim())
-    .filter((s) => s.replace(/[.,!?:\s]/g, '').length >= 4);
+function readDraft(uid: string): Draft | null {
+  try {
+    const raw = localStorage.getItem(draftKey(uid));
+    if (raw) return JSON.parse(raw) as Draft;
+    // The text-box version kept plain text + photos.
+    const old = localStorage.getItem(oldDraftKey(uid));
+    if (!old) return null;
+    const d = JSON.parse(old) as {
+      dateText?: string;
+      day?: string;
+      month?: string;
+      year?: string;
+      scope?: VisionScope;
+      text?: string;
+      images?: { path: string; width: number; height: number }[];
+    };
+    localStorage.removeItem(oldDraftKey(uid));
+    const blocks = [
+      ...(d.text ? textToBlocks(d.text) : []),
+      ...(d.images ?? []).map((im) => ({
+        type: 'visionImage',
+        attrs: { path: im.path, width: im.width || null, height: im.height || null },
+      })),
+    ];
+    return {
+      dateText: maskDate(d.dateText ?? [d.day, d.month, d.year].filter(Boolean).join('/')),
+      scope: d.scope ?? 'daily',
+      favorite: false,
+      content: blocks.length ? { type: 'doc', content: blocks } : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Where `text` sits in the document (within one text node), or null. */
+function findText(editor: Editor, text: string): { from: number; to: number } | null {
+  let hit: { from: number; to: number } | null = null;
+  editor.state.doc.descendants((node, pos) => {
+    if (hit || !node.isText || !node.text) return !hit;
+    const at = node.text.indexOf(text);
+    if (at >= 0) hit = { from: pos + at, to: pos + at + text.length };
+    return false;
+  });
+  return hit;
 }
 
 let seq = 0;
@@ -162,90 +200,84 @@ const newId = () => `s${Date.now().toString(36)}${(seq++).toString(36)}`;
 
 // ─── Component ─────────────────────────────────────────────────────────────
 
-export function AddWritingSheet({
-  open,
-  uid,
-  rows,
-  onClose,
-  onSaved,
-}: {
+type Props = {
   open: boolean;
   uid: string;
   rows: JournalRow[];
   onClose: () => void;
   onSaved: (scope: VisionScope, periodKey: string, change: WritingChange, keepOpen: boolean) => void;
-}) {
-  const [dateText, setDateText] = useState('');
-  const dateRef = useRef<HTMLInputElement>(null);
-  /** "נשמר ✓ …" after "שמור והבא" — cleared as soon as the next one starts. */
-  const [savedNote, setSavedNote] = useState<string | null>(null);
-  const [scope, setScope] = useState<VisionScope>('daily');
-  const [text, setText] = useState('');
-  const [images, setImages] = useState<Img[]>([]);
-  const [uploading, setUploading] = useState(0);
+};
+
+/** Mounted only while open → every opening starts from the saved draft. */
+export function AddWritingSheet(props: Props) {
+  return props.open ? <AddWritingPopup {...props} /> : null;
+}
+
+function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
+  const initial = useMemo(() => readDraft(uid), [uid]);
+  const [dateText, setDateText] = useState(initial?.dateText ?? '');
+  const [scope, setScope] = useState<VisionScope>(initial?.scope ?? 'daily');
+  const [favorite, setFavorite] = useState(initial?.favorite ?? false);
+  const [docVersion, setDocVersion] = useState(0);
+  const [tick, setTick] = useState(0); // bumps on every edit (draft + "כדאי לבדוק")
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [sentences, setSentences] = useState<Sentence[]>([]);
   const [checking, setChecking] = useState(false);
   const [smartOff, setSmartOff] = useState(false);
-  const boxRef = useRef<HighlightTextareaHandle>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const loadedRef = useRef(false);
-  const textRef = useRef(text);
-  textRef.current = text;
+  const [issuesOpen, setIssuesOpen] = useState(true);
+  const dateRef = useRef<HTMLInputElement>(null);
 
-  // ── Draft: restore on open, save on every change ──────────────────────
-  useEffect(() => {
-    if (!open) {
-      loadedRef.current = false;
-      return;
-    }
-    try {
-      const raw = localStorage.getItem(draftKey(uid));
-      if (raw) {
-        const d = JSON.parse(raw) as Partial<Draft>;
-        setDateText(
-          maskDate(d.dateText ?? [d.day, d.month, d.year].filter(Boolean).join('/')),
-        );
-        setScope(d.scope ?? 'daily');
-        setText(d.text ?? '');
-        setImages(Array.isArray(d.images) ? d.images : []);
-      }
-    } catch {
-      /* ignore a broken draft */
-    }
-    loadedRef.current = true;
-  }, [open, uid]);
+  useKeyboardTracking();
 
+  // ── Editor (the Vision engine) ────────────────────────────────────────
+  const contentRef = useRef<unknown>(initial?.content ?? null);
+  const [hasContent, setHasContent] = useState(() => hasWriting(initial?.content ?? null));
+  const onChange = useCallback((json: unknown) => {
+    contentRef.current = json;
+    setHasContent(hasWriting(json));
+    setTick((t) => t + 1);
+  }, []);
+  const { editor, uploadAndInsert, uploadingCount } = useVisionTiptapEditor({
+    initialContent: docVersion === 0 ? (initial?.content ?? null) : null,
+    resetKey: `journal-add:${docVersion}`,
+    placeholder: 'כתוב כאן, או לחץ על ״הקרא בקול״ והקרא מהמחברת…',
+    onChange,
+  });
+  const editorRef = useRef<Editor | null>(null);
+  editorRef.current = editor;
+
+  // ── Draft: kept on this device all the time ───────────────────────────
   useEffect(() => {
-    if (!open || !loadedRef.current) return;
     const t = window.setTimeout(() => {
       try {
-        if (!dateText && !text && images.length === 0) {
+        if (!dateText && !hasWriting(contentRef.current) && !favorite) {
           localStorage.removeItem(draftKey(uid));
         } else {
-          const draft: Draft = { dateText, scope, text, images };
-          localStorage.setItem(draftKey(uid), JSON.stringify(draft));
+          const d: Draft = { dateText, scope, favorite, content: contentRef.current };
+          localStorage.setItem(draftKey(uid), JSON.stringify(d));
         }
       } catch {
-        /* storage full / blocked — the draft is best-effort */
+        /* storage full / blocked — best-effort */
       }
     }, 400);
     return () => window.clearTimeout(t);
-  }, [open, uid, dateText, scope, text, images]);
+  }, [uid, dateText, scope, favorite, tick]);
 
   // ── Sentence checking (batched) ───────────────────────────────────────
   const queue = useRef<Sentence[]>([]);
   const flushTimer = useRef<number | null>(null);
-
   const flush = useCallback(async () => {
     flushTimer.current = null;
     const batch = queue.current.splice(0, 12);
     if (batch.length === 0) return;
     setChecking(true);
+    const context = (editorRef.current?.getText() ?? '').slice(-1200);
     const results = await checkSentences(
       batch.map((s) => ({ id: s.id, text: s.text })),
-      textRef.current.slice(-1200),
+      context,
     );
     setChecking(false);
     if (results === null) {
@@ -257,7 +289,6 @@ export function AddWritingSheet({
       list.map((s) => {
         const r = byId.get(s.id);
         if (!r) return s;
-        // Claude's judgement beats the recognizer's own confidence score.
         return r.flagged
           ? { ...s, tone: 'flag', reason: r.reason, suggestion: r.suggestion }
           : { ...s, tone: 'ok', reason: '' };
@@ -265,79 +296,80 @@ export function AddWritingSheet({
     );
     if (queue.current.length) void flush();
   }, []);
-
   const enqueue = useCallback(
-    (items: Sentence[]) => {
-      if (items.length === 0) return;
-      queue.current.push(...items);
+    (s: Sentence) => {
+      queue.current.push(s);
       if (flushTimer.current !== null) window.clearTimeout(flushTimer.current);
       flushTimer.current = window.setTimeout(() => void flush(), queue.current.length >= 4 ? 0 : 1200);
     },
     [flush],
   );
 
-  // ── Dictation ─────────────────────────────────────────────────────────
+  // ── Read aloud: types at the caret ────────────────────────────────────
   const onFinal = useCallback(
     (chunk: string, confidence: number) => {
-      const ta = boxRef.current?.textarea();
-      const cur = textRef.current;
-      const at = ta && document.activeElement === ta ? ta.selectionEnd : cur.length;
-      const before = cur.slice(0, at);
-      const after = cur.slice(at);
-      const glue = before && !/[\s\n]$/.test(before) && !/^[.,!?:\n]/.test(chunk) ? ' ' : '';
-      const next = before + glue + chunk + (after && !/^[\s\n]/.test(after) ? ' ' : '') + after;
-      setText(next);
-      // Keep the caret right after the inserted words.
-      const caret = (before + glue + chunk).length;
-      requestAnimationFrame(() => {
-        const t = boxRef.current?.textarea();
-        if (t && document.activeElement === t) t.setSelectionRange(caret, caret);
+      const ed = editorRef.current;
+      if (!ed) return;
+      const { from } = ed.state.selection;
+      const before = from > 1 ? ed.state.doc.textBetween(from - 1, from, '\n', '\n') : '';
+      const glue = before && !/\s$/.test(before) && !/^[.,!?:\n]/.test(chunk) ? ' ' : '';
+      const chain = ed.chain();
+      (glue + chunk).split('\n').forEach((part, i) => {
+        if (i > 0) chain.splitBlock();
+        if (part) chain.insertContent({ type: 'text', text: part });
       });
+      chain.scrollIntoView().run();
+
       const clean = chunk.replace(/\n/g, ' ').trim();
       if (clean.replace(/[.,!?:\s]/g, '').length < 2) return;
+      const unsure = confidence > 0 && confidence < 0.6;
       const s: Sentence = {
         id: newId(),
         text: clean.replace(/[.,!?:]+$/, ''),
-        tone: confidence > 0 && confidence < 0.6 ? 'unsure' : 'pending',
-        reason: confidence > 0 && confidence < 0.6 ? 'הזיהוי לא היה בטוח במשפט הזה' : '',
+        tone: unsure ? 'unsure' : 'pending',
+        reason: unsure ? 'הזיהוי לא היה בטוח במשפט הזה' : '',
         suggestion: '',
         dismissed: false,
       };
       setSentences((l) => [...l, s]);
-      enqueue([s]);
+      enqueue(s);
     },
     [enqueue],
   );
   const dictation = useDictation(onFinal);
 
-  const checkAll = () => {
-    const known = new Set(sentences.map((s) => s.text));
-    const fresh = splitSentences(text)
-      .map((t) => t.replace(/[.,!?:]+$/, ''))
-      .filter((t) => !known.has(t))
-      .map<Sentence>((t) => ({ id: newId(), text: t, tone: 'pending', reason: '', suggestion: '', dismissed: false }));
-    setSentences((l) => [...l, ...fresh]);
-    enqueue(fresh);
-  };
-
   // ── Derived ───────────────────────────────────────────────────────────
   const date = useMemo(() => parseDateInput(dateText), [dateText]);
-  const dateTyped = !!dateText.trim();
   const periodKey = date ? getPeriodKey(scope, date) : null;
   const existing = useMemo(() => {
     if (!periodKey) return null;
     const r = rows.find((x) => x.scope === scope && x.period_key === periodKey);
-    if (!r) return null;
-    const has = !isVisionContentEmpty(r.content) || imagePaths(r.content).length > 0;
-    return has ? r : null;
+    return r && hasWriting(r.content) ? r : null;
   }, [rows, scope, periodKey]);
+  const K = KIND_META[scope];
 
-  const issues = sentences.filter(
-    (s) => (s.tone === 'flag' || s.tone === 'unsure') && !s.dismissed && text.includes(s.text),
-  );
-  const marks: TextMark[] = issues.map((s) => ({ text: s.text, tone: s.tone === 'flag' ? 'flag' : 'unsure' }));
+  // "כדאי לבדוק": only what's still in the text (re-evaluated on every edit).
+  void tick;
+  const issues = editor
+    ? sentences.filter(
+        (s) => (s.tone === 'flag' || s.tone === 'unsure') && !s.dismissed && findText(editor, s.text),
+      )
+    : [];
+  const dismiss = (id: string) =>
+    setSentences((l) => l.map((x) => (x.id === id ? { ...x, dismissed: true } : x)));
+  const jumpTo = (text: string) => {
+    if (!editor) return;
+    const r = findText(editor, text);
+    if (r) editor.chain().focus().setTextSelection(r).scrollIntoView().run();
+  };
+  const replaceWith = (s: Sentence) => {
+    if (!editor) return;
+    const r = findText(editor, s.text);
+    if (r) editor.chain().insertContentAt(r, { type: 'text', text: s.suggestion }).run();
+    dismiss(s.id);
+  };
 
-  const canSave = !!periodKey && (text.trim().length > 0 || images.length > 0) && !saving && uploading === 0;
+  const canSave = !!periodKey && hasContent && !saving && uploadingCount === 0;
 
   // ── Actions ───────────────────────────────────────────────────────────
   const close = () => {
@@ -345,23 +377,24 @@ export function AddWritingSheet({
     onClose();
   };
 
-  /** `next` = "שמור והבא": stay open for the next notebook entry — text
-   *  cleared, kind kept, the date box focused with its text selected (just
-   *  type the next date over it), and the read-aloud keeps going if it was on. */
-  const save = async (next = false) => {
-    if (!canSave || !periodKey) return;
+  const resetWriting = () => {
+    contentRef.current = null;
+    setHasContent(false);
+    setSentences([]);
+    setDocVersion((v) => v + 1);
+  };
+
+  /** `next` = "שמור והבא": stays open for the next notebook entry — the text
+   *  clears, the kind stays, the date box is focused with its text selected
+   *  (type the next date right over it), and read-aloud keeps going. */
+  const save = async (next: boolean) => {
+    if (!canSave || !periodKey || !editor) return;
     const wasListening = dictation.listening;
     dictation.stop();
     setSaving(true);
     setError(null);
     try {
-      const blocks = [
-        ...textToBlocks(text),
-        ...images.map((im) => ({
-          type: 'visionImage',
-          attrs: { path: im.path, width: im.width || null, height: im.height || null },
-        })),
-      ];
+      const blocks = ((editor.getJSON() as { content?: unknown[] }).content ?? []) as unknown[];
       const prev = existing?.content as { content?: unknown[] } | undefined;
       const content = {
         type: 'doc',
@@ -370,19 +403,27 @@ export function AddWritingSheet({
       await upsertVisionEntry(uid, scope, periodKey, content);
       const title = periodLabel(scope, periodKey);
       logActivitySoft({ action: 'added', scope, periodKey, title });
+      if (favorite) {
+        await setJournalFavorite(uid, scope, periodKey, true, title).catch((err) =>
+          console.error('[add writing] favourite failed', err),
+        );
+      }
       try {
         localStorage.removeItem(draftKey(uid));
       } catch {
         /* ignore */
       }
-      setText('');
-      setImages([]);
-      setSentences([]);
       const change = { title, before: existing ? existing.content : null, after: content };
+      resetWriting();
+      setFavorite(false);
       if (next) {
         setSavedNote(`נשמר ✓ ${title}`);
         onSaved(scope, periodKey, change, true);
-        requestAnimationFrame(() => dateRef.current?.select());
+        // After the editor re-mounts (it would otherwise keep the focus).
+        window.setTimeout(() => {
+          dateRef.current?.focus();
+          dateRef.current?.select();
+        }, 60);
         if (wasListening) dictation.start();
         return;
       }
@@ -391,45 +432,40 @@ export function AddWritingSheet({
       onSaved(scope, periodKey, change, false);
     } catch (err) {
       console.error('[add writing] save failed', err);
-      setError('השמירה נכשלה — בדוק את החיבור ונסה שוב. הטיוטה נשמרה.');
+      setError('השמירה נכשלה — בדוק את החיבור ונסה שוב. הטיוטה שמורה.');
     } finally {
       setSaving(false);
     }
   };
 
-  // The "נשמר ✓" note goes away once the next entry is under way.
-  useEffect(() => {
-    if (text) setSavedNote(null);
-  }, [text]);
-
-  const addImages = async (files: FileList | null) => {
-    if (!files?.length) return;
-    const list = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    setUploading((n) => n + list.length);
-    for (const f of list) {
-      try {
-        const up = await uploadVisionImage(uid, f);
-        setImages((im) => [...im, { path: up.path, width: up.width, height: up.height }]);
-      } catch (err) {
-        console.error('[add writing] upload failed', err);
-        setError('העלאת תמונה נכשלה');
-      } finally {
-        setUploading((n) => n - 1);
-      }
+  const discard = () => {
+    dictation.stop();
+    setConfirmDiscard(false);
+    try {
+      localStorage.removeItem(draftKey(uid));
+    } catch {
+      /* ignore */
     }
+    resetWriting();
+    setDateText('');
+    setScope('daily');
+    setFavorite(false);
+    setSavedNote(null);
+    requestAnimationFrame(() => dateRef.current?.focus());
   };
 
-  const replaceFirst = (find: string, rep: string) => {
-    const at = text.indexOf(find);
-    if (at < 0) return;
-    setText(text.slice(0, at) + rep + text.slice(at + find.length));
-  };
-
-  // Esc closes, Ctrl/⌘+Enter saves.
+  // The "נשמר ✓" note goes once the next entry is under way.
   useEffect(() => {
-    if (!open) return;
+    if (hasContent) setSavedNote(null);
+  }, [hasContent]);
+
+  // Esc closes (the draft stays), Ctrl/⌘+Enter = "שמור והבא".
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !dictation.listening) close();
+      if (e.key === 'Escape') {
+        if (confirmDiscard) setConfirmDiscard(false);
+        else if (!dictation.listening) close();
+      }
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void save(true);
     };
     window.addEventListener('keydown', onKey);
@@ -438,297 +474,291 @@ export function AddWritingSheet({
 
   // Lock the page behind.
   useEffect(() => {
-    if (!open) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prev;
     };
-  }, [open]);
+  }, []);
 
-  if (!open) return null;
-
-  const K = KIND_META[scope];
+  const statusText = error ? (
+    <span className="text-red-400">{error}</span>
+  ) : savedNote ? (
+    <span className="text-forest-500 font-semibold">{savedNote}</span>
+  ) : checking ? (
+    <span className="inline-flex items-center gap-1 text-ink-300">
+      <Loader2 size={12} className="animate-spin" /> בודק…
+    </span>
+  ) : (
+    <span className="text-ink-500">הטיוטה נשמרת במכשיר</span>
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-stretch sm:items-center justify-center bg-black/70 backdrop-blur-sm animate-modal-fade-in">
-      <div className="relative flex flex-col w-full sm:max-w-2xl h-full sm:h-[92vh] bg-surface-card sm:rounded-3xl shadow-2xl animate-modal-rise-in overflow-hidden">
-        {/* Header */}
-        <header className="flex items-center gap-3 px-5 pt-4 pb-3 border-b border-surface-border/60 shrink-0">
-          <div className="flex-1 min-w-0">
-            <h2 className="text-lg font-bold text-ink-100">הוסף כתיבה</h2>
-            <p className="text-[11.5px] text-ink-300">מכל תאריך — הקלדה או הקראה בקול</p>
+    <div
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/[0.12] backdrop-blur-md animate-modal-fade-in"
+      onClick={close}
+      role="dialog"
+      aria-modal="true"
+      aria-label="כתיבה חדשה"
+    >
+      <div
+        className="relative flex flex-col w-full sm:max-w-3xl h-[calc(100dvh-var(--vision-kb,0px))] sm:h-[90vh] bg-surface-card sm:rounded-3xl shadow-2xl border border-surface-border/60 animate-modal-rise-in overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* ── Header: status · date + kind · ⭐ 🗑 ✕ ─────────────────────── */}
+        <header className="grid grid-cols-[auto_1fr_auto] sm:grid-cols-[1fr_auto_1fr] items-center gap-1 sm:gap-3 px-2 sm:px-5 pt-2.5 sm:pt-3 pb-2 border-b border-surface-border/60 shrink-0">
+          <div className="min-w-0 text-[12.5px] truncate">
+            <span className="hidden sm:inline">{statusText}</span>
           </div>
-          <button
-            type="button"
-            onClick={close}
-            aria-label="סגור (הטיוטה נשמרת)"
-            title="סגור (הטיוטה נשמרת)"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-ink-300 hover:text-ink-100 hover:bg-surface-raised transition-colors"
-          >
-            <X size={20} />
-          </button>
+
+          <div className="flex flex-col items-center min-w-0">
+            <div className="flex items-center gap-2">
+              <input
+                ref={dateRef}
+                value={dateText}
+                onChange={(e) => setDateText(maskDate(e.target.value))}
+                onFocus={(e) => e.target.select()}
+                placeholder="28/11/2020"
+                aria-label="תאריך"
+                inputMode="numeric"
+                dir="ltr"
+                autoFocus
+                className={`w-[7.5rem] h-9 rounded-xl bg-surface-base/60 border px-2 text-center text-[16px] font-semibold tabular-nums tracking-wide text-ink-100 placeholder:font-normal placeholder:text-ink-500 focus:outline-none transition-colors ${
+                  dateText && !date ? 'border-amber-500/70' : 'border-surface-border focus:border-forest-700/60'
+                }`}
+              />
+              <KindMenu value={scope} onChange={setScope} />
+            </div>
+            <div className="mt-1 max-w-full text-[12px] leading-tight truncate text-center">
+              {date && periodKey ? (
+                <>
+                  <span className="text-ink-300">{dayTitle(getPeriodKey('daily', date))} {date.getFullYear()}</span>
+                  {scope !== 'daily' && (
+                    <>
+                      <span className="text-ink-500"> · </span>
+                      <span className={`font-semibold ${K.text}`}>{periodLabel(scope, periodKey)}</span>
+                    </>
+                  )}
+                  {existing && <span className="text-ink-500"> · יתווסף בסוף</span>}
+                </>
+              ) : dateText ? (
+                <span className="text-amber-500">יום/חודש/שנה — למשל 28/11/2020</span>
+              ) : (
+                <span className="text-ink-500">הקלד תאריך — רק מספרים</span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-0.5">
+            <IconBtn label={favorite ? 'לא מועדף' : 'שמור כמועדף'} onClick={() => setFavorite((f) => !f)}>
+              <Star size={19} className={favorite ? 'fill-amber-400 text-amber-400' : 'text-ink-300'} />
+            </IconBtn>
+            <IconBtn
+              label="מחק את הטיוטה"
+              onClick={() => setConfirmDiscard(true)}
+              disabled={!hasContent && !dateText}
+              danger
+            >
+              <Trash2 size={18} />
+            </IconBtn>
+            <IconBtn label="סגור (הטיוטה נשמרת)" onClick={close}>
+              <X size={20} />
+            </IconBtn>
+          </div>
         </header>
 
-        {/* Body */}
-        <div data-scroll-root dir="ltr" className="flex-1 overflow-y-auto vision-feed-scroll">
-          <div dir="rtl" className="px-5 py-4 space-y-4">
-            {/* Date — one plain box, digits only (slashes come by themselves) —
-                and the kind beside it, small and centred. */}
-            <section className="flex flex-col items-center">
-              <div className="flex items-center justify-center gap-2.5 flex-wrap">
-                <label className="flex items-center gap-2">
-                  <span className="text-[13px] font-medium text-ink-300">תאריך</span>
-                  <input
-                    ref={dateRef}
-                    value={dateText}
-                    onChange={(e) => setDateText(maskDate(e.target.value))}
-                    onFocus={(e) => e.target.select()}
-                    placeholder="28/11/2020"
-                    inputMode="numeric"
-                    dir="ltr"
-                    autoFocus
-                    className="w-36 h-10 rounded-xl bg-surface-base/60 border border-surface-border px-3 text-center text-[16px] text-ink-100 tabular-nums tracking-wide placeholder:text-ink-500 focus:outline-none focus:border-forest-700/60"
-                  />
-                </label>
-                <KindMenu value={scope} onChange={setScope} />
-              </div>
-              <p
-                className={`mt-2 text-[13px] text-center leading-relaxed min-h-[1.4em] ${
-                  date ? 'text-ink-300' : 'text-amber-500'
-                }`}
-              >
-                {date && periodKey ? (
-                  <>
-                    <span className="text-forest-500 font-medium">
-                      ✓ {dayTitle(getPeriodKey('daily', date))} {date.getFullYear()}
-                    </span>
-                    {scope !== 'daily' && (
-                      <>
-                        {' · יישמר תחת: '}
-                        <span className={`font-semibold ${K.text}`}>{periodLabel(scope, periodKey)}</span>
-                      </>
-                    )}
-                    {existing && (
-                      <span className="block">כבר יש כתיבה כאן — מה שתוסיף יתווסף בסופה.</span>
-                    )}
-                  </>
-                ) : dateTyped ? (
-                  'יום/חודש/שנה — למשל 28/11/2020'
-                ) : (
-                  ''
-                )}
-              </p>
-            </section>
-
-            {/* Dictation bar */}
-            <section className="flex items-center gap-3 flex-wrap">
-              {dictation.supported ? (
-                <button
-                  type="button"
-                  onClick={() => (dictation.listening ? dictation.stop() : dictation.start())}
-                  className={`relative h-14 pl-6 pr-5 rounded-full flex items-center gap-2.5 text-[15px] font-semibold transition-colors ${
-                    dictation.listening
-                      ? 'bg-red-500 text-white'
-                      : 'bg-forest-700 text-on-accent hover:bg-forest-600'
-                  }`}
-                >
-                  {dictation.listening && (
-                    <span className="absolute inset-0 rounded-full ring-4 ring-red-500/40 animate-ping" />
-                  )}
-                  {dictation.listening ? <MicOff size={20} /> : <Mic size={20} />}
-                  {dictation.listening ? 'עצור הקראה' : 'הקרא בקול'}
-                </button>
-              ) : (
-                <p className="text-[12.5px] text-amber-500">
-                  הקראה בקול עובדת בדפדפן Chrome או Edge במחשב.
-                </p>
-              )}
-              <button
-                type="button"
-                onClick={checkAll}
-                disabled={!text.trim()}
-                className="h-11 px-4 rounded-full bg-surface-raised text-[13px] text-ink-100 flex items-center gap-1.5 hover:bg-surface-border/70 disabled:opacity-40 transition-colors"
-              >
-                <ScanSearch size={16} />
-                בדוק את הטקסט
-              </button>
-              {checking && (
-                <span className="text-[12px] text-ink-300 flex items-center gap-1.5">
-                  <Loader2 size={14} className="animate-spin" />
-                  בודק…
-                </span>
-              )}
-            </section>
-            {dictation.listening && (
-              <p className="-mt-2 text-[12px] text-ink-300">
-                מקשיב… קרא בקצב רגיל. בסוף משפט אפשר לומר "נקודה", ולפסקה חדשה "פסקה חדשה".
-              </p>
-            )}
-            {dictation.error === 'not-allowed' && (
-              <p className="-mt-2 text-[12.5px] text-red-400">
-                הדפדפן חסם את המיקרופון — אשר גישה למיקרופון (בסמל המנעול ליד הכתובת) ונסה שוב.
-              </p>
-            )}
-            {dictation.error === 'network' && (
-              <p className="-mt-2 text-[12.5px] text-red-400">אין חיבור לשירות הדיבור — בדוק את האינטרנט.</p>
-            )}
-
-            {/* Text */}
-            <section>
-              <HighlightTextarea
-                ref={boxRef}
-                value={text}
-                onChange={setText}
-                marks={marks}
-                placeholder="כתוב כאן, או לחץ על ״הקרא בקול״ והקרא מהמחברת…"
-              />
-              {dictation.interim && (
-                <p className="mt-2 text-[14px] text-ink-500 italic leading-relaxed">{dictation.interim}…</p>
-              )}
-              {smartOff && (
-                <p className="mt-2 text-[11.5px] text-ink-500 flex items-center gap-1.5">
-                  <Sparkles size={12} />
-                  בכתום: מה שמנוע ההקראה לא היה בטוח בו. לבדיקה מלאה — אחרי השמירה בקש מ-Claude בצ׳אט לעבור על מה שהוספת.
-                </p>
-              )}
-            </section>
-
-            {/* Issues */}
-            {issues.length > 0 && (
-              <section className="space-y-2">
-                <h3 className="text-[12.5px] font-semibold text-ink-300 flex items-center gap-1.5">
-                  <TriangleAlert size={14} className="text-red-400" />
-                  כדאי לבדוק ({issues.length})
-                </h3>
-                {issues.map((s) => (
-                  <div
-                    key={s.id}
-                    className={`rounded-2xl border px-3.5 py-3 ${
-                      s.tone === 'flag' ? 'border-red-500/40 bg-red-500/[0.07]' : 'border-amber-400/40 bg-amber-400/[0.06]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => boxRef.current?.selectText(s.text)}
-                      className="text-right text-[14px] text-ink-100 leading-relaxed hover:underline"
-                      title="סמן בטקסט"
-                    >
-                      {s.text}
-                    </button>
-                    {s.reason && (
-                      <div className={`mt-1 text-[12px] ${s.tone === 'flag' ? 'text-red-400' : 'text-amber-500'}`}>
-                        {s.reason}
-                      </div>
-                    )}
-                    {s.suggestion && s.suggestion !== s.text && (
-                      <div className="mt-1.5 text-[13px] text-ink-300">
-                        הצעה: <span className="text-forest-500">{s.suggestion}</span>
-                      </div>
-                    )}
-                    <div className="mt-2 flex items-center gap-2 flex-wrap">
-                      {s.suggestion && s.suggestion !== s.text && (
-                        <IssueBtn
-                          onClick={() => {
-                            replaceFirst(s.text, s.suggestion);
-                            setSentences((l) => l.map((x) => (x.id === s.id ? { ...x, dismissed: true } : x)));
-                          }}
-                        >
-                          <Wand2 size={14} />
-                          החלף בהצעה
-                        </IssueBtn>
-                      )}
-                      <IssueBtn onClick={() => boxRef.current?.selectText(s.text)}>
-                        <Check size={14} />
-                        סמן לתיקון
-                      </IssueBtn>
-                      <IssueBtn
-                        onClick={() =>
-                          setSentences((l) => l.map((x) => (x.id === s.id ? { ...x, dismissed: true } : x)))
-                        }
-                      >
-                        <CheckCheck size={14} />
-                        זה בסדר
-                      </IssueBtn>
-                    </div>
-                  </div>
-                ))}
-              </section>
-            )}
-
-            {/* Photos */}
-            <section>
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  void addImages(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="h-11 px-4 rounded-full bg-surface-raised text-[13px] text-ink-100 flex items-center gap-1.5 hover:bg-surface-border/70 transition-colors"
-              >
-                <Camera size={16} />
-                הוסף תמונות
-                {uploading > 0 && <Loader2 size={14} className="animate-spin" />}
-              </button>
-              {images.length > 0 && (
-                <div className="mt-3 grid grid-cols-3 sm:grid-cols-4 gap-2">
-                  {images.map((im) => (
-                    <div key={im.path} className="relative">
-                      <VisionImageStatic path={im.path} className="w-full aspect-square object-cover rounded-xl" />
-                      <button
-                        type="button"
-                        onClick={() => setImages((l) => l.filter((x) => x.path !== im.path))}
-                        aria-label="הסר תמונה"
-                        className="absolute top-1 left-1 w-7 h-7 rounded-full bg-black/55 text-white flex items-center justify-center hover:bg-black/75"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
+        {/* ── The writing ─────────────────────────────────────────────── */}
+        <div dir="ltr" className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden vision-feed-scroll">
+          <div dir="rtl" className="vision-editor journal-write px-5 sm:px-12 py-5">
+            {editor ? <EditorContent editor={editor} /> : null}
           </div>
         </div>
 
-        {/* Footer */}
-        <footer className="shrink-0 border-t border-surface-border/60 px-5 py-3 pb-safe flex items-center gap-3">
-          <p className="flex-1 min-w-0 text-[12px] text-ink-500">
-            {error ? (
-              <span className="text-red-400">{error}</span>
-            ) : savedNote ? (
-              <span className="text-forest-500 font-semibold">{savedNote} — אפשר להמשיך לבא</span>
-            ) : (
-              'הטיוטה נשמרת אוטומטית במכשיר הזה'
+        {/* ── Bottom: hints · read aloud + save · toolbar ─────────────── */}
+        <div className="shrink-0 px-2.5 sm:px-5 pt-2 pb-3 pb-safe flex flex-col gap-2 border-t border-surface-border/40">
+          <p className="sm:hidden text-[12px] text-center truncate">{statusText}</p>
+
+          {dictation.listening && (
+            <p className="text-[13px] text-ink-300 text-center leading-relaxed line-clamp-2">
+              {dictation.interim ? (
+                <span className="italic text-ink-500">{dictation.interim}…</span>
+              ) : (
+                'מקשיב… קרא בקצב רגיל. "נקודה" בסוף משפט, "פסקה חדשה" לפסקה.'
+              )}
+            </p>
+          )}
+          {dictation.error === 'not-allowed' && (
+            <p className="text-[12.5px] text-red-400 text-center">
+              הדפדפן חסם את המיקרופון — אשר גישה (בסמל המנעול ליד הכתובת) ונסה שוב.
+            </p>
+          )}
+          {dictation.error === 'network' && (
+            <p className="text-[12.5px] text-red-400 text-center">אין חיבור לשירות הדיבור — בדוק את האינטרנט.</p>
+          )}
+
+          {issues.length > 0 && (
+            <div className="rounded-2xl border border-amber-400/35 bg-amber-400/[0.06]">
+              <button
+                type="button"
+                onClick={() => setIssuesOpen((o) => !o)}
+                className="w-full h-9 px-3 flex items-center gap-2 text-[13px] font-semibold text-ink-100"
+              >
+                <TriangleAlert size={15} className="text-amber-500" />
+                כדאי לבדוק ({issues.length})
+                <ChevronDown
+                  size={15}
+                  className={`mr-auto text-ink-300 transition-transform ${issuesOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+              {issuesOpen && (
+                <div dir="ltr" className="max-h-36 overflow-y-auto vision-feed-scroll">
+                  <div dir="rtl" className="px-3 pb-2.5 space-y-2">
+                    {issues.map((s) => (
+                      <div key={s.id} className="text-[13px]">
+                        <button
+                          type="button"
+                          onClick={() => jumpTo(s.text)}
+                          className="text-right text-ink-100 hover:underline leading-relaxed"
+                          title="הראה בטקסט"
+                        >
+                          {s.text}
+                        </button>
+                        {s.reason && (
+                          <span className={`mr-1.5 text-[12px] ${s.tone === 'flag' ? 'text-red-400' : 'text-amber-500'}`}>
+                            — {s.reason}
+                          </span>
+                        )}
+                        <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                          {s.suggestion && s.suggestion !== s.text && (
+                            <MiniBtn onClick={() => replaceWith(s)}>
+                              <Wand2 size={13} />
+                              {s.suggestion}
+                            </MiniBtn>
+                          )}
+                          <MiniBtn onClick={() => jumpTo(s.text)}>
+                            <Check size={13} />
+                            תקן
+                          </MiniBtn>
+                          <MiniBtn onClick={() => dismiss(s.id)}>
+                            <CheckCheck size={13} />
+                            זה בסדר
+                          </MiniBtn>
+                        </div>
+                      </div>
+                    ))}
+                    {smartOff && (
+                      <p className="text-[11.5px] text-ink-500">
+                        בכתום: מה שמנוע ההקראה לא היה בטוח בו. לבדיקה מלאה — אחרי השמירה בקש מ-Claude בצ׳אט.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center gap-2">
+            {dictation.supported && (
+              <button
+                type="button"
+                onClick={() => (dictation.listening ? dictation.stop() : dictation.start())}
+                aria-pressed={dictation.listening}
+                className={`relative h-11 pl-4 pr-3.5 rounded-full flex items-center gap-2 whitespace-nowrap text-[14.5px] font-semibold transition-colors ${
+                  dictation.listening
+                    ? 'bg-red-500 text-white'
+                    : 'bg-surface-raised text-ink-100 hover:bg-forest-700/15'
+                }`}
+              >
+                {dictation.listening && (
+                  <span className="absolute inset-0 rounded-full ring-4 ring-red-500/35 animate-ping pointer-events-none" />
+                )}
+                {dictation.listening ? (
+                  <Square size={15} className="fill-current" />
+                ) : (
+                  <Mic size={18} className="text-forest-500" />
+                )}
+                {dictation.listening ? (
+                  'עצור'
+                ) : (
+                  <>
+                    הקרא<span className="hidden sm:inline"> בקול</span>
+                  </>
+                )}
+              </button>
             )}
-          </p>
-          <button
-            type="button"
-            onClick={() => void save(false)}
-            disabled={!canSave}
-            className="h-12 px-4 rounded-full bg-surface-raised text-ink-100 text-[14px] font-medium hover:bg-surface-border/70 disabled:opacity-40 transition-colors"
+            <div className="flex-1" />
+            <button
+              type="button"
+              onClick={() => void save(false)}
+              disabled={!canSave}
+              title="שמור וסגור"
+              className="h-11 px-3 sm:px-4 rounded-full whitespace-nowrap text-[14px] font-medium text-ink-300 hover:text-ink-100 hover:bg-surface-raised disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+            >
+              שמור<span className="hidden sm:inline"> וסגור</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void save(true)}
+              disabled={!canSave}
+              title="שומר ומשאיר את החלון פתוח לכתיבה הבאה (Ctrl+Enter)"
+              className="h-11 pr-5 pl-3.5 rounded-full whitespace-nowrap bg-forest-700 text-on-accent text-[15px] font-semibold flex items-center gap-1.5 shadow-md shadow-forest-900/20 hover:bg-forest-600 disabled:opacity-40 disabled:shadow-none transition-colors"
+            >
+              {saving ? <Loader2 size={17} className="animate-spin" /> : null}
+              שמור והבא
+              {!saving && <ChevronLeft size={18} />}
+            </button>
+          </div>
+
+          {editor && (
+            <div className="journal-toolbar">
+              <VisionToolbar
+                editor={editor}
+                onPickImage={uploadAndInsert}
+                uploadingCount={uploadingCount}
+                canUpload
+                fitWidth={false}
+                popoverPlacement="up"
+              />
+            </div>
+          )}
+        </div>
+
+        {confirmDiscard && (
+          <div
+            className="absolute inset-0 z-10 flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-[2px] animate-modal-fade-in"
+            onClick={() => setConfirmDiscard(false)}
           >
-            שמור וסגור
-          </button>
-          <button
-            type="button"
-            onClick={() => void save(true)}
-            disabled={!canSave}
-            title="שומר ומשאיר את החלון פתוח לכתיבה הבאה (Ctrl+Enter)"
-            className="h-12 px-6 rounded-full bg-forest-700 text-on-accent text-[15px] font-semibold flex items-center gap-2 hover:bg-forest-600 disabled:opacity-40 transition-colors"
-          >
-            {saving ? <Loader2 size={18} className="animate-spin" /> : <ChevronLeft size={18} />}
-            שמור והבא
-          </button>
-        </footer>
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-label="מחיקת הטיוטה"
+              className="w-full sm:max-w-sm m-0 sm:m-4 rounded-t-3xl sm:rounded-3xl bg-surface-card border border-surface-border p-5 shadow-2xl animate-modal-rise-in pb-safe"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 className="text-[16px] font-bold text-ink-100">למחוק את מה שכתבת כאן?</h3>
+              <p className="mt-1 text-[13px] text-ink-300 leading-relaxed">
+                הטיוטה עוד לא נשמרה ביומן — אחרי המחיקה אי אפשר להחזיר אותה.
+              </p>
+              <div className="mt-5 flex items-center gap-2">
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => setConfirmDiscard(false)}
+                  className="flex-1 h-11 rounded-full bg-surface-raised text-[14px] font-medium text-ink-100 hover:bg-surface-border/70 transition-colors"
+                >
+                  ביטול
+                </button>
+                <button
+                  type="button"
+                  onClick={discard}
+                  className="flex-1 h-11 rounded-full bg-red-500 text-[14px] font-semibold text-white hover:bg-red-600 transition-colors"
+                >
+                  מחק טיוטה
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -745,7 +775,7 @@ function KindMenu({ value, onChange }: { value: VisionScope; onChange: (k: Visio
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      e.stopPropagation(); // close the menu, not the whole sheet
+      e.stopPropagation(); // close the menu, not the whole popup
       setOpen(false);
     };
     document.addEventListener('pointerdown', onDown);
@@ -765,16 +795,17 @@ function KindMenu({ value, onChange }: { value: VisionScope; onChange: (k: Visio
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label="סוג הכתיבה"
-        className={`h-10 pr-3 pl-2.5 rounded-full border border-surface-border hover:border-forest-700/50 flex items-center gap-2 text-[14px] font-medium transition-colors ${K.bg} ${K.text}`}
+        className={`h-9 pr-2.5 pl-2 rounded-xl border border-transparent hover:border-surface-border flex items-center gap-1.5 text-[14px] font-semibold transition-colors ${K.bg} ${K.text}`}
       >
         <I size={16} />
-        <span>{K.label}</span>
-        <ChevronDown size={15} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+        <span className="sm:hidden">{SHORT_KIND[value]}</span>
+        <span className="hidden sm:inline">{K.label}</span>
+        <ChevronDown size={14} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
         <div
           role="listbox"
-          className="absolute top-full right-0 mt-1.5 z-40 w-56 rounded-2xl border border-surface-border bg-surface-card shadow-2xl shadow-black/40 p-1.5 animate-modal-fade-in"
+          className="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 z-40 w-56 rounded-2xl border border-surface-border bg-surface-card shadow-2xl shadow-black/40 p-1.5 animate-modal-fade-in"
         >
           {KINDS.map((k) => {
             const M = KIND_META[k];
@@ -806,12 +837,43 @@ function KindMenu({ value, onChange }: { value: VisionScope; onChange: (k: Visio
   );
 }
 
-function IssueBtn({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
+function IconBtn({
+  label,
+  onClick,
+  danger,
+  disabled,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  children: React.ReactNode;
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="h-8 px-3 rounded-full bg-surface-raised text-[12px] text-ink-100 flex items-center gap-1.5 hover:bg-surface-border/70 transition-colors"
+      disabled={disabled}
+      aria-label={label}
+      title={label}
+      className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors disabled:opacity-30 disabled:pointer-events-none ${
+        danger
+          ? 'text-ink-300 hover:text-red-400 hover:bg-red-500/10'
+          : 'text-ink-300 hover:text-ink-100 hover:bg-surface-raised'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function MiniBtn({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="h-7 px-2.5 rounded-full bg-surface-card border border-surface-border text-[12px] text-ink-100 flex items-center gap-1 hover:border-forest-700/50 transition-colors"
     >
       {children}
     </button>
