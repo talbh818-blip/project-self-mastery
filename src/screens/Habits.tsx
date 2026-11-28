@@ -1837,10 +1837,12 @@ function DataView({
 
   return (
     <div
-      className={desktop ? 'h-full grid grid-cols-1 gap-2.5' : 'space-y-3'}
-      // Desktop: only the chart row stretches/shrinks (min 64px) so the
-      // column fills the screen exactly; every other block keeps its size.
-      style={desktop ? { gridTemplateRows: 'auto minmax(64px, 1fr) auto auto' } : undefined}
+      className={desktop ? 'h-full grid grid-cols-1 content-start gap-2.5' : 'space-y-3'}
+      // Desktop: only the chart row (score chart + weekday bars) can shrink —
+      // down to 64px on a short screen — and it never grows past 150px, so
+      // the charts stay low and calm on tall screens (any extra height is
+      // left below the column instead).
+      style={desktop ? { gridTemplateRows: 'auto minmax(64px, 150px) auto auto' } : undefined}
     >
       {/* KPI row — four cards. RTL: first DOM child is rightmost. Order:
           1) במסע כבר      (rightmost) — uses the app's compass logo
