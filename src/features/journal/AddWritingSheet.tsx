@@ -628,7 +628,14 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
 
         {/* ── The writing ─────────────────────────────────────────────── */}
         <div dir="ltr" className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden vision-feed-scroll">
-          <div dir="rtl" className="vision-editor journal-write px-5 sm:px-12 py-5">
+          {/* While reading aloud the grey placeholder steps aside, so the live
+              words never land on top of it. */}
+          <div
+            dir="rtl"
+            className={`vision-editor journal-write px-5 sm:px-12 py-5 ${
+              dictation.listening || dictation.interim ? 'is-dictating' : ''
+            }`}
+          >
             {editor ? <EditorContent editor={editor} /> : null}
           </div>
         </div>
