@@ -1203,3 +1203,12 @@ html[data-theme="light"] .vision-editor .vision-question {
     width: 100%;
   }
 }
+
+/* Read-aloud: the words being spoken right now, live inside the text at the
+   caret (a decoration, not saved). Same white as the writing; a soft dotted
+   underline says "still listening". */
+.dictation-interim {
+  color: var(--color-ink-100);
+  text-decoration: underline dotted color-mix(in srgb, var(--color-ink-100) 35%, transparent);
+  text-underline-offset: 4px;
+}

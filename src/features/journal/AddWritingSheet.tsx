@@ -25,6 +25,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import { EditorContent } from '@tiptap/react';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import {
   Check,
   CheckCheck,
@@ -195,6 +197,46 @@ function findText(editor: Editor, text: string): { from: number; to: number } | 
   return hit;
 }
 
+/**
+ * The words being spoken RIGHT NOW, drawn inside the text at the caret (owner's
+ * call, 28.11.2026: "write it live in the text itself, white"). It's only a
+ * decoration — not part of the document — so it never lands in the draft,
+ * the undo history or a save; when the recognizer finalizes a chunk, the real
+ * text is inserted at the same spot and the live words are cleared.
+ */
+const interimKey = new PluginKey<string>('dictationInterim');
+const interimPlugin = new Plugin<string>({
+  key: interimKey,
+  state: {
+    init: () => '',
+    apply: (tr, prev) => {
+      const next = tr.getMeta(interimKey) as string | undefined;
+      return next !== undefined ? next : prev;
+    },
+  },
+  props: {
+    decorations(state) {
+      const text = interimKey.getState(state);
+      if (!text) return null;
+      const pos = state.selection.head;
+      const before = pos > 1 ? state.doc.textBetween(pos - 1, pos, '\n', '\n') : '';
+      const shown = (before && !/\s$/.test(before) ? ' ' : '') + text;
+      return DecorationSet.create(state.doc, [
+        Decoration.widget(
+          pos,
+          () => {
+            const span = document.createElement('span');
+            span.className = 'dictation-interim';
+            span.textContent = shown;
+            return span;
+          },
+          { side: 1, key: `interim:${shown}` },
+        ),
+      ]);
+    },
+  },
+});
+
 let seq = 0;
 const newId = () => `s${Date.now().toString(36)}${(seq++).toString(36)}`;
 
@@ -337,6 +379,25 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
     [enqueue],
   );
   const dictation = useDictation(onFinal);
+
+  // Live words inside the text: register the decoration plugin on the editor
+  // and feed it whatever is being heard right now.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.registerPlugin(interimPlugin);
+    return () => {
+      if (!editor.isDestroyed) editor.unregisterPlugin(interimKey);
+    };
+  }, [editor]);
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const tr = editor.state.tr.setMeta(interimKey, dictation.interim).setMeta('addToHistory', false);
+    editor.view.dispatch(tr);
+    if (dictation.interim) {
+      // Keep the words being spoken in view.
+      editor.view.dom.querySelector('.dictation-interim')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [editor, dictation.interim]);
 
   // ── Derived ───────────────────────────────────────────────────────────
   const date = useMemo(() => parseDateInput(dateText), [dateText]);
@@ -481,7 +542,12 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
     };
   }, []);
 
-  const statusText = error ? (
+  // A full-looking date that still doesn't parse (31/02/2020…) → amber.
+  const dateBad = dateText.length >= 8 && !date;
+
+  // One quiet line above the buttons: an error / "נשמר ✓" / "בודק…", else
+  // the day the typed date means (+ the period it'll be filed under).
+  const statusLine = error ? (
     <span className="text-red-400">{error}</span>
   ) : savedNote ? (
     <span className="text-forest-500 font-semibold">{savedNote}</span>
@@ -489,9 +555,22 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
     <span className="inline-flex items-center gap-1 text-ink-300">
       <Loader2 size={12} className="animate-spin" /> בודק…
     </span>
-  ) : (
-    <span className="text-ink-500">הטיוטה נשמרת במכשיר</span>
-  );
+  ) : date && periodKey ? (
+    <>
+      <span className="text-ink-300">
+        {dayTitle(getPeriodKey('daily', date))} {date.getFullYear()}
+      </span>
+      {scope !== 'daily' && (
+        <>
+          <span className="text-ink-500"> · </span>
+          <span className={`font-semibold ${K.text}`}>{periodLabel(scope, periodKey)}</span>
+        </>
+      )}
+      {existing && <span className="text-ink-500"> · יתווסף בסוף הכתיבה הקיימת</span>}
+    </>
+  ) : dateBad ? (
+    <span className="text-amber-500">התאריך לא תקין — יום/חודש/שנה</span>
+  ) : null;
 
   return (
     <div
@@ -505,14 +584,14 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
         className="relative flex flex-col w-full sm:max-w-3xl h-[calc(100dvh-var(--vision-kb,0px))] sm:h-[90vh] bg-surface-card sm:rounded-3xl shadow-2xl border border-surface-border/60 animate-modal-rise-in overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* ── Header: status · date + kind · ⭐ 🗑 ✕ ─────────────────────── */}
-        <header className="grid grid-cols-[auto_1fr_auto] sm:grid-cols-[1fr_auto_1fr] items-center gap-1 sm:gap-3 px-2 sm:px-5 pt-2.5 sm:pt-3 pb-2 border-b border-surface-border/60 shrink-0">
-          <div className="min-w-0 text-[12.5px] truncate">
-            <span className="hidden sm:inline">{statusText}</span>
+        {/* ── Header — ONE aligned row: kind (right) · date (dead centre) ·
+            ⭐ 🗑 ✕ (left). Equal side columns keep the date centred. ───── */}
+        <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3 px-2.5 sm:px-5 py-2.5 sm:py-3 border-b border-surface-border/60 shrink-0">
+          <div className="flex items-center justify-start min-w-0">
+            <KindMenu value={scope} onChange={setScope} />
           </div>
 
-          <div className="flex flex-col items-center min-w-0">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-center">
               <input
                 ref={dateRef}
                 value={dateText}
@@ -524,29 +603,9 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
                 dir="ltr"
                 autoFocus
                 className={`w-[7.5rem] h-9 rounded-xl bg-surface-base/60 border px-2 text-center text-[16px] font-semibold tabular-nums tracking-wide text-ink-100 placeholder:font-normal placeholder:text-ink-500 focus:outline-none transition-colors ${
-                  dateText && !date ? 'border-amber-500/70' : 'border-surface-border focus:border-forest-700/60'
+                  dateBad ? 'border-amber-500/70' : 'border-surface-border focus:border-forest-700/60'
                 }`}
               />
-              <KindMenu value={scope} onChange={setScope} />
-            </div>
-            <div className="mt-1 max-w-full text-[12px] leading-tight truncate text-center">
-              {date && periodKey ? (
-                <>
-                  <span className="text-ink-300">{dayTitle(getPeriodKey('daily', date))} {date.getFullYear()}</span>
-                  {scope !== 'daily' && (
-                    <>
-                      <span className="text-ink-500"> · </span>
-                      <span className={`font-semibold ${K.text}`}>{periodLabel(scope, periodKey)}</span>
-                    </>
-                  )}
-                  {existing && <span className="text-ink-500"> · יתווסף בסוף</span>}
-                </>
-              ) : dateText ? (
-                <span className="text-amber-500">יום/חודש/שנה — למשל 28/11/2020</span>
-              ) : (
-                <span className="text-ink-500">הקלד תאריך — רק מספרים</span>
-              )}
-            </div>
           </div>
 
           <div className="flex items-center justify-end gap-0.5">
@@ -576,15 +635,11 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
 
         {/* ── Bottom: hints · read aloud + save · toolbar ─────────────── */}
         <div className="shrink-0 px-2.5 sm:px-5 pt-2 pb-3 pb-safe flex flex-col gap-2 border-t border-surface-border/40">
-          <p className="sm:hidden text-[12px] text-center truncate">{statusText}</p>
+          {statusLine && <p className="text-[12.5px] text-center truncate">{statusLine}</p>}
 
           {dictation.listening && (
-            <p className="text-[13px] text-ink-300 text-center leading-relaxed line-clamp-2">
-              {dictation.interim ? (
-                <span className="italic text-ink-500">{dictation.interim}…</span>
-              ) : (
-                'מקשיב… קרא בקצב רגיל. "נקודה" בסוף משפט, "פסקה חדשה" לפסקה.'
-              )}
+            <p className="text-[12.5px] text-ink-500 text-center leading-relaxed">
+              מקשיב… המילים נכתבות ישר בטקסט. "נקודה" בסוף משפט, "פסקה חדשה" לפסקה.
             </p>
           )}
           {dictation.error === 'not-allowed' && (
@@ -805,7 +860,7 @@ function KindMenu({ value, onChange }: { value: VisionScope; onChange: (k: Visio
       {open && (
         <div
           role="listbox"
-          className="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 z-40 w-56 rounded-2xl border border-surface-border bg-surface-card shadow-2xl shadow-black/40 p-1.5 animate-modal-fade-in"
+          className="absolute top-full right-0 mt-1.5 z-40 w-56 rounded-2xl border border-surface-border bg-surface-card shadow-2xl shadow-black/40 p-1.5 animate-modal-fade-in"
         >
           {KINDS.map((k) => {
             const M = KIND_META[k];
