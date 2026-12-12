@@ -129,6 +129,7 @@
 - [x] להריץ ב‑Supabase את `0057_vision_entries_service_role_select.sql` (28.11.2026) — בלי זה הסנכרון הראשון נכשל ("יצירת המסמך נכשלה").
 - [x] להריץ ב‑Supabase את `0058_vision_entries_favorite.sql` (28.11.2026).
 - [x] להריץ ב‑Supabase את `0059_journal_activity.sql` (28.11.2026 — 4 policies, RLS, grant ל‑authenticated, בלי anon).
+- [x] להריץ ב‑Supabase את `0060_journal_events.sql` (12.12.2026 — 4 policies, RLS, ל‑authenticated רק select/insert/update/delete, בלי anon). שימו לב: ה‑default privileges בפרויקט נותנים ל‑authenticated גם truncate/trigger/references על טבלה חדשה — המיגרציה מבטלת אותם.
 - [x] Google Cloud: Drive API מופעל, scope `drive.file` במסך ההסכמה, קישורי בית/פרטיות/תנאים במיתוג, האפליקציה ב‑Production (28.11.2026).
 - [x] Vercel: `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` (Production) + Redeploy (28.11.2026).
 - [ ] **נדחה (החלטת בעל האפליקציה, 28.11.2026 — כרגע רק "מסמך חדש"):** מפתח API מוגבל ל‑Picker (Picker API + `https://project-self-mastery.vercel.app/*`) ב‑Google Cloud, ו‑`VITE_GOOGLE_PICKER_API_KEY` ב‑Vercel + Redeploy. Google Picker API כבר מופעל. בלי המפתח הכפתור "בחר מסמך קיים" מוסתר.
