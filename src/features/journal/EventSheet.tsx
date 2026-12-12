@@ -8,7 +8,8 @@
 //     colours, like the habit picker"), a few photos and an optional note.
 //   • Photos three ways: paste (Ctrl+V anywhere in the window), drag & drop
 //     onto the window, or "בחר תמונות" (file picker, several at once). Each
-//     uploads right away (resized, private bucket); ✕ removes one.
+//     uploads right away (resized, private bucket); ✕ removes one; drag a
+//     photo to change the order (EventPhotoGrid).
 //   • Close with unsaved changes → asks first. Photos uploaded here and never
 //     saved are removed again.
 // ============================================================================
@@ -16,10 +17,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Flag, ImagePlus, Loader2, Trash2, X } from 'lucide-react';
 import { HABIT_COLORS } from '../habits/types';
 import { removeVisionImages, uploadVisionImage } from '../vision/storage';
-import { VisionImageStatic } from '../vision/VisionImageStatic';
 import { useKeyboardTracking } from '../vision/useKeyboardTracking';
 import { maskDate, parseDateInput } from './AddWritingSheet';
 import { dayTitle } from './timeline';
+import { EventPhotoGrid, moveItem, type Pic } from './EventPhotoGrid';
 import {
   DEFAULT_EVENT_COLOR,
   parseEventDate,
@@ -31,17 +32,6 @@ import {
 
 /** Plenty for "5 to 10, sometimes more". */
 const MAX_PICS = 40;
-
-type Pic = {
-  key: string;
-  /** Storage path once uploaded. */
-  path?: string;
-  /** Local preview while (and after) uploading from this device. */
-  local?: string;
-  w: number;
-  h: number;
-  status: 'up' | 'ok' | 'err';
-};
 
 type Props = {
   open: boolean;
@@ -163,6 +153,8 @@ function EventPopup({ uid, event, onClose, onSaved, onDelete }: Props) {
   );
 
   const removePic = (key: string) => setPics((ps) => ps.filter((p) => p.key !== key));
+  const movePic = (key: string, to: number) =>
+    setPics((ps) => moveItem(ps, ps.findIndex((p) => p.key === key), to));
 
   // Paste an image anywhere in the window (text still pastes as usual).
   useEffect(() => {
@@ -404,25 +396,22 @@ function EventPopup({ uid, event, onClose, onSaved, onDelete }: Props) {
                 </button>
               ) : (
                 <>
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                    {pics.map((p) => (
-                      <Thumb key={p.key} pic={p} onRemove={() => removePic(p.key)} />
-                    ))}
-                    {pics.length < MAX_PICS && (
-                      <button
-                        type="button"
-                        onClick={() => fileRef.current?.click()}
-                        aria-label="הוסף תמונות"
-                        title="הוסף תמונות"
-                        className="aspect-square rounded-xl border-2 border-dashed border-surface-border hover:border-forest-700/50 flex flex-col items-center justify-center gap-1 text-ink-300 hover:text-ink-100 transition-colors"
-                      >
-                        <ImagePlus size={22} strokeWidth={1.7} />
-                        <span className="text-[12.5px] font-medium">הוסף</span>
-                      </button>
+                  <EventPhotoGrid
+                    pics={pics}
+                    color={color}
+                    canAdd={pics.length < MAX_PICS}
+                    onAdd={() => fileRef.current?.click()}
+                    onRemove={removePic}
+                    onMove={movePic}
+                  />
+                  <p className="mt-1.5 text-[12px] text-ink-500">
+                    {pics.length > 1 && (
+                      <>
+                        <span className="pointer-fine:hidden">לחיצה ארוכה על תמונה וגרירה — משנה את הסדר</span>
+                        <span className="hidden pointer-fine:inline">גרור תמונה כדי לשנות את הסדר · </span>
+                      </>
                     )}
-                  </div>
-                  <p className="hidden pointer-fine:block mt-1.5 text-[12px] text-ink-500">
-                    אפשר גם לגרור לכאן או להדביק (Ctrl+V)
+                    <span className="hidden pointer-fine:inline">אפשר גם לגרור לכאן קבצים או להדביק (Ctrl+V)</span>
                   </p>
                 </>
               )}
@@ -539,35 +528,4 @@ function EventPopup({ uid, event, onClose, onSaved, onDelete }: Props) {
 
 function Label({ children }: { children: React.ReactNode }) {
   return <h3 className="mb-2 text-[13.5px] font-semibold text-ink-300">{children}</h3>;
-}
-
-function Thumb({ pic, onRemove }: { pic: Pic; onRemove: () => void }) {
-  return (
-    <div className="relative aspect-square rounded-xl overflow-hidden bg-surface-raised">
-      {pic.local ? (
-        <img src={pic.local} alt="" draggable={false} className="w-full h-full object-cover" />
-      ) : pic.path ? (
-        <VisionImageStatic path={pic.path} className="w-full h-full object-cover" />
-      ) : null}
-      {pic.status === 'up' && (
-        <span className="absolute inset-0 bg-black/40 flex items-center justify-center">
-          <Loader2 size={22} className="animate-spin text-white" />
-        </span>
-      )}
-      {pic.status === 'err' && (
-        <span className="absolute inset-0 bg-red-900/60 flex items-center justify-center text-[12.5px] font-semibold text-white">
-          ההעלאה נכשלה
-        </span>
-      )}
-      <button
-        type="button"
-        onClick={onRemove}
-        aria-label="הסר תמונה"
-        title="הסר תמונה"
-        className="absolute top-1.5 left-1.5 w-7 h-7 rounded-full bg-black/55 backdrop-blur-sm text-white flex items-center justify-center hover:bg-black/75 transition-colors"
-      >
-        <X size={15} />
-      </button>
-    </div>
-  );
 }
