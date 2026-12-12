@@ -56,4 +56,7 @@ create policy "journal events owner delete"
 
 -- This project does NOT auto-grant new tables to the API roles (see 0056/0057).
 grant select, insert, update, delete on public.journal_events to authenticated;
+-- The project's default privileges also hand out these three; the app never
+-- needs them.
+revoke truncate, trigger, references on public.journal_events from authenticated;
 revoke all on public.journal_events from anon;
