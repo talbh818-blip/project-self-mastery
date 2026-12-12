@@ -13,8 +13,11 @@
 //     of its year, the monthly vision opens its month, and the weeks + days
 //     fill a balanced masonry wall of note cards (Keep) — photo covers, a
 //     soft tint per kind, a star for favourites.
-//   • A scrubber hugging the column's right edge: years always visible, a tick
-//     per month, a clear green handle.
+//   • Events ("+ אירוע") — a milestone with a colour and photos — sit between
+//     the cards on their date as a full-width banner.
+//   • A timeline rail hugging the column's right edge: a real time axis from
+//     now back to 2020 (or older content), years always visible, a dot per
+//     month with writing, each event as a dot in its colour, a green handle.
 //   • Tap a card → the reader: big side arrows with a sliding transition,
 //     favourite, and "ערוך".
 //
@@ -23,7 +26,7 @@
 // ============================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CalendarSearch, History, Plus, Redo2, Search, Undo2, X } from 'lucide-react';
+import { CalendarSearch, Flag, History, Plus, Redo2, Search, Undo2, X } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useVisionLayoutPref } from '../features/vision/useVisionLayoutPref';
 import { CompassLoader } from '../components/CompassLoader';
@@ -35,17 +38,27 @@ import {
 } from '../features/journal/queries';
 import { runJournalOp, type JournalOp } from '../features/journal/undo';
 import {
+  eventAnchorId,
   fullTitle,
   groupJournal,
   HEB_MONTHS,
   monthAnchorId,
+  monthBlocks,
   toJournalItems,
   yearAnchorId,
   type JournalItem,
   type JournalRow,
 } from '../features/journal/timeline';
 import { JournalCard, kindTint, YearlyHero } from '../features/journal/JournalCard';
-import { JournalScrubber } from '../features/journal/JournalScrubber';
+import { JournalScrubber, type ScrubberEvent } from '../features/journal/JournalScrubber';
+import {
+  deleteJournalEvent,
+  fetchJournalEvents,
+  getCachedEvents,
+  type JournalEvent,
+} from '../features/journal/events';
+import { EventSheet } from '../features/journal/EventSheet';
+import { EventBanner, EventGallery } from '../features/journal/EventBanner';
 import { JournalReader } from '../features/journal/JournalReader';
 import { DocsGlyph, GoogleDocsSheet } from '../features/journal/GoogleDocsSheet';
 import { JournalFilterMenu, type JournalFilter } from '../features/journal/JournalFilterMenu';
@@ -61,6 +74,9 @@ const ICON = 25;
 
 /** Bottom nav height (+ a hair) — where the scrubber rail stops. */
 const NAV_CLEARANCE = 78;
+
+/** The timeline always reaches back at least to this year. */
+const TIMELINE_FROM = 2020;
 
 /** Columns for the note wall, from the column's own width. */
 function useColumnCount(ref: React.RefObject<HTMLElement | null>): number {
@@ -100,6 +116,14 @@ export function Journal() {
   const [rows, setRows] = useState<JournalRow[]>(cached ?? []);
   const [loading, setLoading] = useState(cached === null);
   const [loadError, setLoadError] = useState(false);
+  const [events, setEvents] = useState<JournalEvent[]>(() => (uid ? getCachedEvents(uid) : null) ?? []);
+  /** "+ אירוע" / edit: which event (null = a new one). */
+  const [eventSheet, setEventSheet] = useState<{ event: JournalEvent | null } | null>(null);
+  const [gallery, setGallery] = useState<{ id: string; index: number } | null>(null);
+  /** Event just jumped to (from the timeline) → glows for a moment. */
+  const [flashEvent, setFlashEvent] = useState<string | null>(null);
+  /** After saving an event: scroll to it once it's on the page. */
+  const [scrollToEventId, setScrollToEventId] = useState<string | null>(null);
 
   const [filter, setFilter] = useState<JournalFilter>('all');
   const [query, setQuery] = useState('');
@@ -149,6 +173,10 @@ export function Journal() {
         if (!cancelled) setLoadError(true);
       })
       .finally(() => !cancelled && setLoading(false));
+    // Events load on their own — if they fail, the writing still shows.
+    fetchJournalEvents(uid)
+      .then((e) => !cancelled && setEvents(e))
+      .catch((err) => console.error('[journal] events load failed', err));
     return () => {
       cancelled = true;
     };
@@ -233,6 +261,8 @@ export function Journal() {
 
   const reloadRows = () =>
     uid ? fetchJournalRows(uid).then(setRows) : Promise.resolve();
+  const reloadEvents = () =>
+    uid ? fetchJournalEvents(uid).then(setEvents) : Promise.resolve();
 
   // ── אחורה / קדימה (undo / redo) — what was done here this visit ─────────
   const [undoStack, setUndoStack] = useState<JournalOp[]>([]);
@@ -262,7 +292,7 @@ export function Journal() {
         setRedoStack(drop);
         setUndoStack(add);
       }
-      await reloadRows();
+      await (op.t === 'event-put' || op.t === 'event-delete' ? reloadEvents() : reloadRows());
       showToast({ text: `${dir === 'undo' ? 'בוטל' : 'בוצע שוב'}: ${op.label}` });
     } catch (err) {
       console.error('[journal] undo/redo failed', err);
@@ -277,8 +307,9 @@ export function Journal() {
 
   const counts = useMemo(() => {
     const c: Record<JournalFilter, number> = {
-      all: allItems.length,
+      all: allItems.length + events.length,
       favorites: 0,
+      events: events.length,
       daily: 0,
       weekly: 0,
       monthly: 0,
@@ -289,7 +320,7 @@ export function Journal() {
       if (it.favorite) c.favorites++;
     }
     return c;
-  }, [allItems]);
+  }, [allItems, events.length]);
 
   const q = query.trim().toLowerCase();
   const items = useMemo(() => {
@@ -300,10 +331,115 @@ export function Journal() {
         words.every((w) => it.searchText.includes(w)),
     );
   }, [allItems, filter, q]);
+  // Events show with "הכל" and "אירועים" (and in search: name + note).
+  const shownEvents = useMemo(() => {
+    if (filter !== 'all' && filter !== 'events') return [];
+    const words = q.split(/\s+/).filter(Boolean);
+    return events.filter((ev) => {
+      const hay = `${ev.title} ${ev.note}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    });
+  }, [events, filter, q]);
 
-  const years = useMemo(() => groupJournal(items), [items]);
+  const years = useMemo(() => groupJournal(items, shownEvents), [items, shownEvents]);
   const indexById = useMemo(() => new Map(items.map((it, i) => [it.id, i])), [items]);
   const openItem = (it: JournalItem) => setReaderIndex(indexById.get(it.id) ?? null);
+
+  // The timeline reaches back to 2020 — or to the oldest writing / event.
+  const startYear = useMemo(() => {
+    let y = TIMELINE_FROM;
+    for (const it of allItems) y = Math.min(y, it.year);
+    for (const ev of events) {
+      const ey = Number(ev.event_date.slice(0, 4));
+      if (Number.isFinite(ey)) y = Math.min(y, ey);
+    }
+    return y;
+  }, [allItems, events]);
+
+  const scrubberEvents = useMemo<ScrubberEvent[]>(
+    () =>
+      shownEvents.map((ev) => ({
+        id: ev.id,
+        date: ev.event_date,
+        color: ev.color,
+        title: ev.title,
+        images: ev.images.map((i) => i.path),
+      })),
+    [shownEvents],
+  );
+
+  // ── Events: jump to / save / delete ─────────────────────────────────────
+  const flashTimer = useRef<number | null>(null);
+  const scrollToEvent = useCallback(
+    (id: string) => {
+      const el = document.getElementById(eventAnchorId(id));
+      if (!el) return;
+      const sc = pageScroller();
+      const scTop = sc === document.body ? sc.getBoundingClientRect().top : 0;
+      const docY = el.getBoundingClientRect().top - scTop + sc.scrollTop;
+      // Below the sticky bar + the month header.
+      sc.scrollTo({ top: Math.max(0, docY - barHRef.current - 56), behavior: 'smooth' });
+      setFlashEvent(id);
+      if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+      flashTimer.current = window.setTimeout(() => setFlashEvent(null), 1800);
+    },
+    [],
+  );
+  useEffect(
+    () => () => {
+      if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+    },
+    [],
+  );
+  // A just-saved event → scroll to it once it's rendered.
+  useEffect(() => {
+    if (!scrollToEventId) return;
+    if (!document.getElementById(eventAnchorId(scrollToEventId))) return;
+    const id = scrollToEventId;
+    setScrollToEventId(null);
+    window.requestAnimationFrame(() => scrollToEvent(id));
+  }, [scrollToEventId, years, scrollToEvent]);
+
+  const onEventSaved = (saved: JournalEvent, before: JournalEvent | null) => {
+    setEventSheet(null);
+    setEvents((list) => [saved, ...list.filter((e) => e.id !== saved.id)]);
+    remember(
+      before
+        ? { t: 'event-put', row: before, title: saved.title, label: 'עריכת אירוע' }
+        : { t: 'event-delete', id: saved.id, title: saved.title, label: 'הוספת אירוע' },
+    );
+    // Make sure it's on the page, then go to it.
+    if (filter !== 'all' && filter !== 'events') setFilter('all');
+    if (q) {
+      const hay = `${saved.title} ${saved.note}`.toLowerCase();
+      if (!q.split(/\s+/).every((w) => hay.includes(w))) {
+        setQuery('');
+        setSearchOpen(false);
+      }
+    }
+    setScrollToEventId(saved.id);
+  };
+
+  const deleteEvent = (ev: JournalEvent) => {
+    if (!uid) return;
+    setEventSheet(null);
+    setGallery(null);
+    const before = events;
+    setEvents((list) => list.filter((e) => e.id !== ev.id));
+    deleteJournalEvent(uid, ev.id)
+      .then(() => {
+        const op: JournalOp = { t: 'event-put', row: ev, title: ev.title, label: 'מחיקת אירוע' };
+        remember(op);
+        showToast({ text: 'האירוע נמחק', undo: op });
+      })
+      .catch((err) => {
+        console.error('[journal] event delete failed', err);
+        setEvents(before);
+        showToast({ text: 'המחיקה נכשלה — נסה שוב' });
+      });
+  };
+
+  const galleryEvent = gallery ? events.find((e) => e.id === gallery.id) ?? null : null;
 
   // A freshly added entry → reload, show everything, open it in the reader.
   const onWritingSaved = (
@@ -369,22 +505,35 @@ export function Journal() {
   // ── Sticky bar height (month headers stick right under it) ──────────────
   const barRef = useRef<HTMLDivElement>(null);
   const [barH, setBarH] = useState(112);
+  const barHRef = useRef(112);
   useLayoutEffect(() => {
     const el = barRef.current;
     if (!el) return;
-    const update = () => setBarH(el.getBoundingClientRect().height);
+    const update = () => {
+      barHRef.current = el.getBoundingClientRect().height;
+      setBarH(barHRef.current);
+    };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
+  // "מאז …" = the oldest writing or event.
   const firstItem = allItems[allItems.length - 1];
-  const sinceLabel = firstItem
-    ? firstItem.scope === 'yearly'
-      ? String(firstItem.year)
-      : `${HEB_MONTHS[firstItem.month]} ${firstItem.year}`
+  let since: { y: number; m: number } | null = firstItem
+    ? { y: firstItem.year, m: firstItem.scope === 'yearly' ? -1 : firstItem.month }
     : null;
+  for (const ev of events) {
+    const y = Number(ev.event_date.slice(0, 4));
+    const m = Number(ev.event_date.slice(5, 7)) - 1;
+    if (!since || y * 12 + m < since.y * 12 + Math.max(0, since.m)) since = { y, m };
+  }
+  const sinceLabel = since ? (since.m < 0 ? String(since.y) : `${HEB_MONTHS[since.m]} ${since.y}`) : null;
+  // (The events' count is in the filter menu — this line stays short on a phone.)
+  const countLine = [allItems.length > 0 ? `${allItems.length} רשומות` : '', sinceLabel ? `מאז ${sinceLabel}` : '']
+    .filter(Boolean)
+    .join(' · ');
 
   const container = desktop ? 'max-w-5xl' : 'max-w-md';
 
@@ -398,10 +547,7 @@ export function Journal() {
         <div className="flex items-center gap-0.5 sm:gap-1">
           <div className="flex-1 min-w-0">
             <h1 className="text-[28px] font-bold text-ink-100 leading-tight">יומן</h1>
-            <p className="text-[13.5px] text-ink-300 mt-0.5 min-h-5">
-              {allItems.length > 0 &&
-                `${allItems.length} רשומות${sinceLabel ? ` · מאז ${sinceLabel}` : ''}`}
-            </p>
+            <p className="text-[13.5px] text-ink-300 mt-0.5 min-h-5">{countLine}</p>
           </div>
           {/* Search opens IN this row: the icon grows into a pill with the
               field sliding open beside it (smooth width animation). */}
@@ -491,7 +637,7 @@ export function Journal() {
         </div>
 
         <div className="mt-2.5 flex items-center gap-2">
-          {allItems.length > 0 && (
+          {allItems.length + events.length > 0 && (
             <JournalFilterMenu
               value={filter}
               counts={counts}
@@ -501,11 +647,23 @@ export function Journal() {
               }}
             />
           )}
+          {/* "+ אירוע" — a milestone with a colour and photos. Quieter than
+              "+ כתיבה", which stays the main action. */}
+          <button
+            type="button"
+            onClick={() => setEventSheet({ event: null })}
+            aria-label="אירוע חדש"
+            title="אירוע חדש — מסמן תקופה בציר הזמן, עם צבע ותמונות"
+            className="group mr-auto h-11 pr-3.5 pl-4 rounded-2xl bg-surface-card border border-surface-border text-ink-100 text-[15.5px] font-bold tracking-tight flex items-center gap-1.5 hover:border-forest-700/50 hover:bg-surface-raised hover:-translate-y-px active:translate-y-0 transition-all"
+          >
+            <Flag size={17} strokeWidth={2.4} className="text-forest-500" />
+            אירוע
+          </button>
           <button
             type="button"
             onClick={() => setAddOpen(true)}
             aria-label="כתיבה חדשה"
-            className="group mr-auto h-11 pr-4 pl-5 rounded-2xl bg-forest-700 text-on-accent text-[16px] font-bold tracking-tight flex items-center gap-1.5 shadow-md shadow-forest-900/25 ring-1 ring-inset ring-white/10 hover:bg-forest-600 hover:shadow-lg hover:-translate-y-px active:translate-y-0 transition-all"
+            className="group h-11 pr-4 pl-5 rounded-2xl bg-forest-700 text-on-accent text-[16px] font-bold tracking-tight flex items-center gap-1.5 shadow-md shadow-forest-900/25 ring-1 ring-inset ring-white/10 hover:bg-forest-600 hover:shadow-lg hover:-translate-y-px active:translate-y-0 transition-all"
           >
             <Plus
               size={20}
@@ -526,7 +684,7 @@ export function Journal() {
         <p className="py-16 text-center text-sm text-ink-300">
           לא הצלחנו לטעון את היומן. בדוק את החיבור ונסה שוב.
         </p>
-      ) : allItems.length === 0 ? (
+      ) : allItems.length === 0 && events.length === 0 ? (
         <EmptyJournal onWrite={() => navigate('/vision')} />
       ) : (
         <>
@@ -560,17 +718,24 @@ export function Journal() {
             </section>
           )}
 
-          {items.length === 0 ? (
+          {items.length === 0 && shownEvents.length === 0 ? (
             <p className="py-16 text-center text-sm text-ink-300">
               {q
                 ? `לא נמצא "${query.trim()}" ביומן`
                 : filter === 'favorites'
                   ? 'עוד אין מועדפים — סמן ⭐ על רשומה כדי שתופיע כאן'
-                  : 'אין רשומות מהסוג הזה'}
+                  : filter === 'events'
+                    ? 'עוד אין אירועים — לחץ על ״אירוע״ כדי להוסיף'
+                    : 'אין רשומות מהסוג הזה'}
             </p>
           ) : (
             years.map((y) => (
-              <section key={y.year} id={yearAnchorId(y.year)} className="mt-6">
+              <section
+                key={y.year}
+                id={yearAnchorId(y.year)}
+                data-journal-year={y.year}
+                className="mt-6"
+              >
                 <h2 className="text-[34px] font-bold text-ink-100 leading-none tabular-nums mb-3 px-0.5">
                   {y.year}
                 </h2>
@@ -588,11 +753,9 @@ export function Journal() {
                 )}
 
                 {y.months.map((m) => {
-                  // The monthly vision is just the first tile of its month.
-                  const tiles = [
-                    ...m.items.filter((it) => it.scope === 'monthly'),
-                    ...m.items.filter((it) => it.scope !== 'monthly'),
-                  ];
+                  // Tiles (the monthly vision first), with each event between
+                  // them on its date.
+                  const blocks = monthBlocks(m);
                   return (
                     <div
                       key={m.key}
@@ -613,19 +776,40 @@ export function Journal() {
                             {m.year}
                           </span>
                         </h3>
-                        <span className="text-[13px] text-ink-300 tabular-nums">· {m.items.length}</span>
+                        <span className="text-[13px] text-ink-300 tabular-nums">
+                          · {m.items.length + m.events.length}
+                        </span>
                       </div>
 
-                      <div className="mt-1 grid gap-3" style={tileGrid(cols)}>
-                        {tiles.map((it) => (
-                          <JournalCard
-                            key={it.id}
-                            item={it}
-                            query={q}
-                            onOpen={() => openItem(it)}
-                            onToggleFavorite={() => toggleFavorite(it)}
-                          />
-                        ))}
+                      <div className="mt-1 space-y-3">
+                        {blocks.map((b) =>
+                          b.t === 'event' ? (
+                            <EventBanner
+                              key={b.event.id}
+                              ev={b.event}
+                              query={q}
+                              flash={flashEvent === b.event.id}
+                              onOpen={() => setEventSheet({ event: b.event })}
+                              onOpenImage={(index) => setGallery({ id: b.event.id, index })}
+                            />
+                          ) : (
+                            <div
+                              key={`tiles-${b.items[0].id}`}
+                              className="grid gap-3"
+                              style={tileGrid(cols)}
+                            >
+                              {b.items.map((it) => (
+                                <JournalCard
+                                  key={it.id}
+                                  item={it}
+                                  query={q}
+                                  onOpen={() => openItem(it)}
+                                  onToggleFavorite={() => toggleFavorite(it)}
+                                />
+                              ))}
+                            </div>
+                          ),
+                        )}
                       </div>
                     </div>
                   );
@@ -638,9 +822,31 @@ export function Journal() {
             anchorRef={columnRef}
             topOffset={barH + 4}
             bottomOffset={NAV_CLEARANCE}
-            revision={`${items.length}:${filter}:${q}:${barH}:${cols}`}
+            revision={`${items.length}:${shownEvents.map((e) => e.id + e.event_date + e.images.length).join(',')}:${filter}:${q}:${barH}:${cols}`}
+            startYear={startYear}
+            events={scrubberEvents}
+            onEvent={scrollToEvent}
           />
         </>
+      )}
+
+      {uid && (
+        <EventSheet
+          open={eventSheet !== null}
+          uid={uid}
+          event={eventSheet?.event ?? null}
+          onClose={() => setEventSheet(null)}
+          onSaved={onEventSaved}
+          onDelete={deleteEvent}
+        />
+      )}
+      {galleryEvent && gallery && (
+        <EventGallery
+          ev={galleryEvent}
+          index={gallery.index}
+          onIndex={(index) => setGallery({ id: galleryEvent.id, index })}
+          onClose={() => setGallery(null)}
+        />
       )}
 
       <JournalReader

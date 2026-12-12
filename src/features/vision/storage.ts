@@ -206,3 +206,25 @@ export async function signVisionImages(
   }
   return out;
 }
+
+/**
+ * Best-effort removal of stored images (e.g. photos uploaded into an event
+ * that was then closed without saving). Failures are ignored — a leftover
+ * file costs a few KB, a thrown error here would cost the user's flow.
+ */
+export async function removeVisionImages(paths: string[]): Promise<void> {
+  if (paths.length === 0) return;
+  try {
+    await supabase.storage.from(BUCKET).remove(paths);
+  } catch {
+    /* best-effort */
+  }
+  for (const p of paths) {
+    signedUrlCache.delete(p);
+    try {
+      localStorage.removeItem(lsKey(p));
+    } catch {
+      /* ignore */
+    }
+  }
+}

@@ -21,6 +21,7 @@
 // ============================================================================
 import type { VisionScope } from '../vision/period';
 import { isVisionContentEmpty, visionPreviewText } from '../vision/content';
+import type { JournalEvent } from './events';
 
 export type JournalRow = {
   scope: VisionScope;
@@ -62,6 +63,8 @@ export type JournalMonth = {
   year: number;
   month: number;
   items: JournalItem[];
+  /** Events ("+ אירוע") dated in this month, newest first. */
+  events: JournalEvent[];
 };
 
 export type JournalYear = {
@@ -213,33 +216,85 @@ export function toJournalItems(rows: JournalRow[]): JournalItem[] {
   return items;
 }
 
-/** Group a (sorted) item list into year → month sections. */
-export function groupJournal(items: JournalItem[]): JournalYear[] {
-  const years: JournalYear[] = [];
-  let cy: JournalYear | null = null;
-  let cm: JournalMonth | null = null;
+/** Group a (sorted) item list — and the events — into year → month sections,
+ *  newest first. A month (or year) with only an event still gets its section. */
+export function groupJournal(items: JournalItem[], events: JournalEvent[] = []): JournalYear[] {
+  const years = new Map<number, JournalYear>();
+  const months = new Map<string, JournalMonth>();
+  const yearOf = (y: number) => {
+    let Y = years.get(y);
+    if (!Y) {
+      Y = { year: y, yearly: null, months: [] };
+      years.set(y, Y);
+    }
+    return Y;
+  };
+  const monthOf = (y: number, m: number) => {
+    const key = `${y}-${String(m + 1).padStart(2, '0')}`;
+    let M = months.get(key);
+    if (!M) {
+      M = { key, year: y, month: m, items: [], events: [] };
+      months.set(key, M);
+      yearOf(y).months.push(M);
+    }
+    return M;
+  };
   for (const it of items) {
-    if (!cy || cy.year !== it.year) {
-      cy = { year: it.year, yearly: null, months: [] };
-      years.push(cy);
-      cm = null;
-    }
-    if (it.scope === 'yearly') {
-      cy.yearly = it;
-      continue;
-    }
-    if (!cm || cm.month !== it.month) {
-      cm = {
-        key: `${it.year}-${String(it.month + 1).padStart(2, '0')}`,
-        year: it.year,
-        month: it.month,
-        items: [],
-      };
-      cy.months.push(cm);
-    }
-    cm.items.push(it);
+    if (it.scope === 'yearly') yearOf(it.year).yearly = it;
+    else monthOf(it.year, it.month).items.push(it);
   }
-  return years;
+  for (const ev of events) {
+    const p = /^(\d{4})-(\d{2})-\d{2}$/.exec(ev.event_date);
+    if (p) monthOf(Number(p[1]), Number(p[2]) - 1).events.push(ev);
+  }
+  const out = [...years.values()].sort((a, b) => b.year - a.year);
+  for (const Y of out) {
+    Y.months.sort((a, b) => b.month - a.month);
+    for (const M of Y.months) {
+      M.events.sort((a, b) =>
+        a.event_date !== b.event_date
+          ? a.event_date < b.event_date
+            ? 1
+            : -1
+          : a.created_at < b.created_at
+            ? 1
+            : -1,
+      );
+    }
+  }
+  return out;
+}
+
+/** One month's content in screen order: runs of tiles, with each event in
+ *  between on its date. An event opens a period, so the writing from its day
+ *  on sits ABOVE it (newest first) and older writing below it. The monthly
+ *  vision always heads the month. */
+export type MonthBlock =
+  | { t: 'tiles'; items: JournalItem[] }
+  | { t: 'event'; event: JournalEvent };
+
+export function monthBlocks(m: JournalMonth): MonthBlock[] {
+  const tiles = [
+    ...m.items.filter((it) => it.scope === 'monthly'),
+    ...m.items.filter((it) => it.scope !== 'monthly'),
+  ];
+  const out: MonthBlock[] = [];
+  let run: JournalItem[] = [];
+  let ei = 0;
+  const flush = () => {
+    if (run.length) out.push({ t: 'tiles', items: run });
+    run = [];
+  };
+  for (const it of tiles) {
+    while (ei < m.events.length && it.sortKey < m.events[ei].event_date) {
+      flush();
+      out.push({ t: 'event', event: m.events[ei++] });
+    }
+    run.push(it);
+  }
+  flush();
+  while (ei < m.events.length) out.push({ t: 'event', event: m.events[ei++] });
+  return out;
 }
 
 /** The DOM id of a month section — the jump-to-date / scrubber target. */
@@ -249,4 +304,9 @@ export function monthAnchorId(key: string): string {
 
 export function yearAnchorId(year: number): string {
   return `journal-y-${year}`;
+}
+
+/** The DOM id of an event's banner. */
+export function eventAnchorId(id: string): string {
+  return `journal-ev-${id}`;
 }

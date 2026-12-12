@@ -1,25 +1,27 @@
 // ============================================================================
 // JournalFilterMenu — the "show me…" dropdown of the "יומן" screen
-// (הכל / מועדפים / יומי · journaling / שבועי / חודשי / שנתי), with counts.
+// (הכל / מועדפים / אירועים / יומי · journaling / שבועי / חודשי / שנתי), with counts.
 // ============================================================================
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, LayoutGrid, Star } from 'lucide-react';
+import { Check, ChevronDown, Flag, LayoutGrid, Star } from 'lucide-react';
 import type { VisionScope } from '../vision/period';
 import { KIND_META } from './JournalCard';
 
-export type JournalFilter = 'all' | 'favorites' | VisionScope;
+export type JournalFilter = 'all' | 'favorites' | 'events' | VisionScope;
 
-const ORDER: JournalFilter[] = ['all', 'favorites', 'daily', 'weekly', 'monthly', 'yearly'];
+const ORDER: JournalFilter[] = ['all', 'favorites', 'events', 'daily', 'weekly', 'monthly', 'yearly'];
 
 function labelOf(f: JournalFilter): string {
   if (f === 'all') return 'הכל';
   if (f === 'favorites') return 'מועדפים';
+  if (f === 'events') return 'אירועים';
   return KIND_META[f].label;
 }
 
 function IconOf({ f, size = 15 }: { f: JournalFilter; size?: number }) {
   if (f === 'all') return <LayoutGrid size={size} className="text-ink-300" />;
   if (f === 'favorites') return <Star size={size} className="fill-amber-400 text-amber-400" />;
+  if (f === 'events') return <Flag size={size} className="text-forest-500" />;
   const K = KIND_META[f];
   const I = K.icon;
   return <I size={size} className={K.text} />;
