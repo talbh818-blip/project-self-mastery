@@ -38,8 +38,11 @@ import {
   Highlighter,
   ImagePlus,
   Loader2,
+  Mic,
   type LucideIcon,
 } from 'lucide-react';
+import { useEditorDictation } from '../journal/editorDictation';
+import { dictationSupported, type DictationError } from '../journal/dictation';
 
 const HIGHLIGHT_COLORS = [
   { label: 'צהוב', color: '#fde68a' },
@@ -67,6 +70,7 @@ export function VisionToolbar({
   canUpload,
   fitWidth = true,
   popoverPlacement = 'up',
+  dictation = true,
 }: {
   editor: Editor;
   /** Called with the file the user picked / dropped via the "+" button. */
@@ -80,6 +84,9 @@ export function VisionToolbar({
   fitWidth?: boolean;
   /** Direction the size/list/highlight popovers open. */
   popoverPlacement?: 'up' | 'down';
+  /** Show the mic (speak instead of type). Off where the host has its own
+   *  read-aloud button ("+ כתיבה"). */
+  dictation?: boolean;
 }) {
   // Re-render on every editor transaction so the active states (bold / italic /
   // underline / heading / list / highlight) and the undo/redo enablement always
@@ -133,6 +140,10 @@ export function VisionToolbar({
         shadow-[0_8px_24px_-12px_rgba(0,0,0,0.6)]
       "
     >
+      {/* Mic — speak instead of typing (Hebrew, words appear at the caret).
+          The very first button on the right in RTL. */}
+      {dictation && dictationSupported && <DictationButton editor={editor} />}
+
       {/* Insert image ("+"). Lives at the right edge in RTL — the first thing
           the eye lands on. Click → hidden file input → upload + insert. */}
       <ToolButton
@@ -375,6 +386,136 @@ function ToolButton({
     >
       {children}
     </button>
+  );
+}
+
+// ─── Mic (read aloud) ───────────────────────────────────────────────────────
+
+const DICTATION_ERRORS: Record<DictationError, string> = {
+  'not-allowed': 'הדפדפן חסם את המיקרופון — אשר גישה (בסמל המנעול ליד הכתובת) ונסה שוב.',
+  network: 'אין חיבור לשירות הדיבור — בדוק את האינטרנט.',
+  unsupported: 'הדפדפן הזה לא תומך בהקלטה — נסה בכרום.',
+  'no-speech': 'לא נשמע דיבור — נסה שוב.',
+  other: 'ההקלטה לא הצליחה — נסה שוב.',
+};
+const LISTENING_HINT = 'מקשיב… דבר עכשיו. "נקודה" בסוף משפט, "פסקה חדשה" לפסקה.';
+
+/**
+ * Tap → the browser listens (Hebrew) and what you say is typed at the caret,
+ * live; tap again (red ■) → stop. Same engine as "+ כתיבה" in the journal.
+ * A small bubble above it says "listening…" for a few seconds, or what went
+ * wrong (mic blocked, no internet).
+ */
+function DictationButton({ editor }: { editor: Editor }) {
+  const { fitWidth } = useContext(ToolbarConfigContext);
+  const dictation = useEditorDictation(editor);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  // "Listening…" for the first seconds of every recording.
+  useEffect(() => {
+    if (!dictation.listening) {
+      setNote((n) => (n === LISTENING_HINT ? null : n));
+      return;
+    }
+    setNote(LISTENING_HINT);
+    const t = window.setTimeout(() => setNote((n) => (n === LISTENING_HINT ? null : n)), 5000);
+    return () => window.clearTimeout(t);
+  }, [dictation.listening]);
+
+  // What went wrong, for a few seconds.
+  useEffect(() => {
+    if (!dictation.error) return;
+    const msg = DICTATION_ERRORS[dictation.error];
+    setNote(msg);
+    const t = window.setTimeout(() => setNote((n) => (n === msg ? null : n)), 7000);
+    return () => window.clearTimeout(t);
+  }, [dictation.error]);
+
+  const toggle = () => {
+    if (dictation.listening) {
+      dictation.stop();
+      return;
+    }
+    // Words go where the caret is. Never clicked into the text yet (caret
+    // still at the very top) → continue at the end instead.
+    if (!editor.isFocused) {
+      editor.commands.focus(editor.state.selection.from <= 1 ? 'end' : undefined);
+    }
+    dictation.start();
+  };
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={toggle}
+        aria-label={dictation.listening ? 'עצור הקלטה' : 'הקלטה — דבר במקום לכתוב'}
+        title={dictation.listening ? 'עצור הקלטה' : 'הקלטה — דבר במקום לכתוב'}
+        aria-pressed={dictation.listening}
+        className={`relative ${fitWidth ? 'flex-1' : 'w-10'} ${
+          dictation.listening
+            ? 'h-10 flex items-center justify-center rounded-lg bg-red-500 text-white'
+            : toolBtnClass(false)
+        }`}
+      >
+        {dictation.listening && (
+          <span className="absolute inset-0 rounded-lg ring-4 ring-red-500/35 animate-ping pointer-events-none" />
+        )}
+        {dictation.listening ? (
+          <span aria-hidden className="block w-3.5 h-3.5 rounded-[3px] bg-current" />
+        ) : (
+          <Mic size={23} />
+        )}
+      </button>
+      {note && <ToolbarBubble anchorRef={btnRef} text={note} />}
+    </>
+  );
+}
+
+/** A small note floating just above a toolbar button (portal, so the bar's
+ *  overflow never clips it). Right-aligned with the button — in RTL the mic
+ *  is the right-most button, so the note always fits on screen. It follows
+ *  the button every frame (the phone bar rides up and down with the
+ *  keyboard). */
+function ToolbarBubble({
+  anchorRef,
+  text,
+}: {
+  anchorRef: React.RefObject<HTMLElement | null>;
+  text: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const place = () => {
+      const a = anchorRef.current?.getBoundingClientRect();
+      const el = ref.current;
+      if (a && el) {
+        el.style.right = `${Math.max(8, window.innerWidth - a.right)}px`;
+        el.style.bottom = `${window.innerHeight - a.top + 8}px`;
+      }
+      raf = requestAnimationFrame(place);
+    };
+    place();
+    return () => cancelAnimationFrame(raf);
+  }, [anchorRef]);
+  return createPortal(
+    <div
+      ref={ref}
+      dir="rtl"
+      role="status"
+      className="
+        fixed z-[55] max-w-[min(18rem,calc(100vw-1rem))] pointer-events-none
+        rounded-xl bg-surface-card border border-surface-border shadow-xl
+        px-3 py-2 text-[12.5px] leading-relaxed text-ink-100
+      "
+    >
+      {text}
+    </div>,
+    document.body,
   );
 }
 

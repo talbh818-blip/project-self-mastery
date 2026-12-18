@@ -25,8 +25,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import { EditorContent } from '@tiptap/react';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
-import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import {
   Check,
   CheckCheck,
@@ -50,7 +48,7 @@ import { useVisionTiptapEditor } from '../vision/useVisionTiptapEditor';
 import { useKeyboardTracking } from '../vision/useKeyboardTracking';
 import { dayTitle, HEB_MONTHS, imagePaths, weekTitle, type JournalRow } from './timeline';
 import { KIND_META } from './JournalCard';
-import { useDictation } from './dictation';
+import { useEditorDictation } from './editorDictation';
 import { checkSentences, smartCheckAvailable } from './sentenceCheck';
 import { logActivitySoft } from './activity';
 import { setJournalFavorite } from './queries';
@@ -197,46 +195,6 @@ function findText(editor: Editor, text: string): { from: number; to: number } | 
   return hit;
 }
 
-/**
- * The words being spoken RIGHT NOW, drawn inside the text at the caret (owner's
- * call, 28.11.2026: "write it live in the text itself, white"). It's only a
- * decoration — not part of the document — so it never lands in the draft,
- * the undo history or a save; when the recognizer finalizes a chunk, the real
- * text is inserted at the same spot and the live words are cleared.
- */
-const interimKey = new PluginKey<string>('dictationInterim');
-const interimPlugin = new Plugin<string>({
-  key: interimKey,
-  state: {
-    init: () => '',
-    apply: (tr, prev) => {
-      const next = tr.getMeta(interimKey) as string | undefined;
-      return next !== undefined ? next : prev;
-    },
-  },
-  props: {
-    decorations(state) {
-      const text = interimKey.getState(state);
-      if (!text) return null;
-      const pos = state.selection.head;
-      const before = pos > 1 ? state.doc.textBetween(pos - 1, pos, '\n', '\n') : '';
-      const shown = (before && !/\s$/.test(before) ? ' ' : '') + text;
-      return DecorationSet.create(state.doc, [
-        Decoration.widget(
-          pos,
-          () => {
-            const span = document.createElement('span');
-            span.className = 'dictation-interim';
-            span.textContent = shown;
-            return span;
-          },
-          { side: 1, key: `interim:${shown}` },
-        ),
-      ]);
-    },
-  },
-});
-
 let seq = 0;
 const newId = () => `s${Date.now().toString(36)}${(seq++).toString(36)}`;
 
@@ -347,21 +305,10 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
     [flush],
   );
 
-  // ── Read aloud: types at the caret ────────────────────────────────────
-  const onFinal = useCallback(
+  // ── Read aloud: typed at the caret, live words drawn in the text
+  //    (editorDictation); then each sentence goes to the check list ───────
+  const onChunk = useCallback(
     (chunk: string, confidence: number) => {
-      const ed = editorRef.current;
-      if (!ed) return;
-      const { from } = ed.state.selection;
-      const before = from > 1 ? ed.state.doc.textBetween(from - 1, from, '\n', '\n') : '';
-      const glue = before && !/\s$/.test(before) && !/^[.,!?:\n]/.test(chunk) ? ' ' : '';
-      const chain = ed.chain();
-      (glue + chunk).split('\n').forEach((part, i) => {
-        if (i > 0) chain.splitBlock();
-        if (part) chain.insertContent({ type: 'text', text: part });
-      });
-      chain.scrollIntoView().run();
-
       const clean = chunk.replace(/\n/g, ' ').trim();
       if (clean.replace(/[.,!?:\s]/g, '').length < 2) return;
       const unsure = confidence > 0 && confidence < 0.6;
@@ -378,26 +325,7 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
     },
     [enqueue],
   );
-  const dictation = useDictation(onFinal);
-
-  // Live words inside the text: register the decoration plugin on the editor
-  // and feed it whatever is being heard right now.
-  useEffect(() => {
-    if (!editor || editor.isDestroyed) return;
-    editor.registerPlugin(interimPlugin);
-    return () => {
-      if (!editor.isDestroyed) editor.unregisterPlugin(interimKey);
-    };
-  }, [editor]);
-  useEffect(() => {
-    if (!editor || editor.isDestroyed) return;
-    const tr = editor.state.tr.setMeta(interimKey, dictation.interim).setMeta('addToHistory', false);
-    editor.view.dispatch(tr);
-    if (dictation.interim) {
-      // Keep the words being spoken in view.
-      editor.view.dom.querySelector('.dictation-interim')?.scrollIntoView({ block: 'nearest' });
-    }
-  }, [editor, dictation.interim]);
+  const dictation = useEditorDictation(editor, onChunk);
 
   // ── Derived ───────────────────────────────────────────────────────────
   const date = useMemo(() => parseDateInput(dateText), [dateText]);
@@ -628,14 +556,9 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
 
         {/* ── The writing ─────────────────────────────────────────────── */}
         <div dir="ltr" className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden vision-feed-scroll">
-          {/* While reading aloud the grey placeholder steps aside, so the live
-              words never land on top of it. */}
-          <div
-            dir="rtl"
-            className={`vision-editor journal-write px-5 sm:px-12 py-5 ${
-              dictation.listening || dictation.interim ? 'is-dictating' : ''
-            }`}
-          >
+          {/* While reading aloud the grey placeholder steps aside (the editor
+              gets `is-dictating`), so the live words never land on top of it. */}
+          <div dir="rtl" className="vision-editor journal-write px-5 sm:px-12 py-5">
             {editor ? <EditorContent editor={editor} /> : null}
           </div>
         </div>
@@ -777,6 +700,7 @@ function AddWritingPopup({ uid, rows, onClose, onSaved }: Props) {
                 editor={editor}
                 onPickImage={uploadAndInsert}
                 uploadingCount={uploadingCount}
+                dictation={false}
                 canUpload
                 fitWidth={false}
                 popoverPlacement="up"

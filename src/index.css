@@ -1213,7 +1213,8 @@ html[data-theme="light"] .vision-editor .vision-question {
   text-underline-offset: 4px;
 }
 /* Reading aloud into an empty page: hide the placeholder hint so the live
-   words don't sit on top of it. */
-.journal-write.is-dictating .ProseMirror p.is-editor-empty:first-child::before {
+   words don't sit on top of it (editorDictation puts `is-dictating` on the
+   editor while listening). */
+.vision-editor .ProseMirror.is-dictating p.is-editor-empty:first-child::before {
   content: none;
 }
